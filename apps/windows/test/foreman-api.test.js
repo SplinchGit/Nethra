@@ -67,3 +67,39 @@ test('Work Activity detail identifies a Nethra draft and its exact reviewed cand
  assert.deepEqual(detail.reviewed,{headSha:'candidate-1',diffHash:'exact-diff'});
  f.close();
 });
+
+test('three shared handoffs restore per-item evidence without granting dispatch', async t => {
+ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'foreman-continuity-'));
+ let calls = 0;
+ const executor = {inspect: async () => ({}), run: async () => { calls++; }};
+ let store = new Foreman(dir, {executor});
+ t.after(() => { store.close(); fs.rmSync(dir, {recursive:true, force:true}); });
+ const expected = new Map();
+ for (const [i, status] of ['PAUSED', 'STOPPED', 'DRAFT'].entries()) {
+   const p = await store.create({name:status, objective:'Continue the pilot', repoPath:'demo', sharedCheckout:true,
+     tasks:[{title:'Check candidate', acceptance:'Checks pass'}]});
+   const provider = i === 1 ? 'claude' : 'codex';
+   p.tasks[0].attempts.push({provider, startedAt:1});
+   p.status = status;
+   p.autoHandoff = true;
+   p.nextAction = 'Review ' + status;
+   p.codeReviewVerdict = i === 2 ? null : 'READY';
+   const sha = String(i + 1).repeat(40);
+   p.verifiedSha = sha;
+   store.save(p, i === 2 ? 'VERIFIED' : 'ENGINEERING_VERIFIED', 'Codex / OpenAI pushed ' + sha.slice(0,7) + ' to main.');
+   const lock = ['acquired','released',null][i];
+   if (lock) store.observeWriter(p.id, lock);
+   expected.set(p.id, {provider, writerLock:lock, lastPushedSha:i === 2 ? null : sha.slice(0,7), reviewVerdict:p.codeReviewVerdict, nextAction:p.nextAction});
+ }
+ store.close();
+ const start = performance.now();
+ store = new Foreman(dir, {executor});
+ const api = new ForemanApi(store);
+ for (const {id,statusRecord} of (await api.dispatch('project.list')).projects) {
+   assert.deepEqual(statusRecord.continuity, expected.get(id));
+   assert.deepEqual((await api.dispatch('project.get',{id})).project.statusRecord.continuity, expected.get(id));
+   await store.step(id, new AbortController().signal);
+ }
+ assert.ok(performance.now() - start < 2000);
+ assert.equal(calls, 0);
+});

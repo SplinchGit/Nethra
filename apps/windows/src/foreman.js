@@ -72,6 +72,7 @@ class Foreman {
       name TEXT NOT NULL,sha256 TEXT NOT NULL,content TEXT NOT NULL,importedAt INTEGER NOT NULL,
       PRIMARY KEY(project,id,revision)
     )`);
+    this.db.exec('CREATE INDEX IF NOT EXISTS events_project_kind_seq ON events(project,kind,seq)');
     for (const p of this.list()) {
       if(!ACTIVE.has(p.status))continue;
       const status=p.status;
@@ -118,6 +119,23 @@ class Foreman {
     try{this.audit({event:'foreman',projectId:p.id,kind,detail:String(detail).slice(0,500)});}catch{}
     try{if(this.now()-this.lastBackup>60000){this.db.exec('PRAGMA wal_checkpoint(FULL)');const temp=path.join(this.directory,'foreman.backup.tmp');fs.copyFileSync(path.join(this.directory,'foreman.sqlite'),temp);const fd=fs.openSync(temp,'r+');try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}fs.renameSync(temp,path.join(this.directory,'foreman.backup.sqlite'));this.lastBackup=this.now();}}catch(error){try{this.audit({event:'foreman_backup_failed',detail:error.message});}catch{}}
     return structuredClone(p);
+  }
+  observeWriter(id, state) {
+    if(this.closed)return;
+    if(!['acquired','released'].includes(state))throw new Error('Invalid writer observation');
+    this.db.prepare('INSERT INTO events(project,at,kind,detail) VALUES(?,?,?,?)').run(id,this.now(),'WRITER_OBSERVED',state);
+  }
+  continuityEvidence(p) {
+    const latest=this.db.prepare('SELECT detail FROM events WHERE project=? AND kind=? ORDER BY seq DESC LIMIT 1');
+    const writerLock=latest.get(p.id,'WRITER_OBSERVED')?.detail||null;
+    // Historical engineering receipts record the pushed abbreviation, whereas
+    // attempt.headSha can also identify an unpushed verification checkout.
+    const receipts=this.db.prepare("SELECT detail FROM events WHERE project=? AND kind IN ('ENGINEERING_VERIFIED','ENGINEERING_ALREADY_DELIVERED') AND detail LIKE '% pushed % to main.%' ORDER BY seq DESC");
+    for(const {detail} of receipts.iterate(p.id)){
+      const match=/^(?:Codex(?: \/ OpenAI)?|Claude(?: \/ Anthropic)?) pushed ([0-9a-f]{7,64}) to main\./i.exec(detail);
+      if(match)return {writerLock,lastPushedSha:match[1]};
+    }
+    return {writerLock,lastPushedSha:null};
   }
   events(id,after=0) { return this.db.prepare('SELECT * FROM events WHERE project=? AND seq>? ORDER BY seq LIMIT 50').all(id,after); }
   pendingActivity(id) {
@@ -374,9 +392,10 @@ class Foreman {
       if(claimed)this.save(current,'CHECKPOINT',fields.summary||'Execution checkpoint saved');
     };
     try {
+      const observeWriter=state=>this.observeWriter(id,state);
       const result=awaitingCapacity&&this.executor.runCapacityWait
-        ?await this.executor.runCapacityWait(p,task,{signal,checkpoint,claimDispatch})
-        :claimDispatch(waitingProvider(p))?await this.executor.run(p,task,{signal,checkpoint}):null;
+        ?await this.executor.runCapacityWait(p,task,{signal,checkpoint,claimDispatch,observeWriter})
+        :claimDispatch(waitingProvider(p))?await this.executor.run(p,task,{signal,checkpoint,observeWriter}):null;
       if(!claimed){
         if(!signal.aborted&&this.get(id).status!=='WAITING_CAPACITY')this.enabled.delete(id);
         return;

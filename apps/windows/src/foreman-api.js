@@ -2,12 +2,18 @@
 const crypto=require('node:crypto');
 const {projectContext,waitingProvider}=require('./foreman');
 function documentFields(payload,allowed){if(!payload||typeof payload!=='object'||Array.isArray(payload)||Object.keys(payload).some(key=>!allowed.includes(key)))throw new Error('Invalid document fields');}
-function statusRecord(p){
+function statusRecord(p,evidence){
  const active=p.tasks.find(task=>task.id===p.activeTask)?.attempts.at(-1);
  const latest=active||p.tasks.flatMap(task=>task.attempts||[]).sort((a,b)=>(a.startedAt||0)-(b.startedAt||0)).at(-1);
  const approvalState=p.autoHandoff===true?'APPROVED':'UNAPPROVED';
  const dispatchFence=p.status==='PAUSED'?'PAUSED':p.status==='STOPPED'?'STOPPED':approvalState==='UNAPPROVED'?'UNAPPROVED':['RUNNING','WAITING_CAPACITY','WAITING_CODEX'].includes(p.status)?'OPEN':p.status;
  const record={provider:latest?.provider||null,approvalState,dispatchFence,evidenceRef:`work:${p.id}`,nextAction:p.nextAction};
+ if(p.sharedCheckout){
+  const provider=latest?.provider||p.tasks.flatMap(task=>task.attempts||[]).filter(a=>a.provider)
+   .sort((a,b)=>(a.startedAt||0)-(b.startedAt||0)).at(-1)?.provider||null;
+  record.continuity={provider,writerLock:evidence?.writerLock||null,lastPushedSha:evidence?.lastPushedSha||null,
+   reviewVerdict:p.codeReviewVerdict||null,nextAction:p.nextAction};
+ }
  const interrupted=p.interruptedAttemptId&&p.tasks.flatMap(task=>task.attempts||[]).find(attempt=>attempt.id===p.interruptedAttemptId);
  if(interrupted){
   record.interruptedCall={provider:interrupted.provider||null,lastEvidenceAt:interrupted.lastEvidenceAt||null,nextAction:p.nextAction};
@@ -45,16 +51,16 @@ function statusRecord(p){
  }
  return record;
 }
-function summary(p){return {id:p.id,name:p.name,repoPath:p.repoPath,scopeKind:p.scopeKind||'git',sourceObjectiveId:p.sourceObjectiveId||null,codeReviewVerdict:p.codeReviewVerdict||null,objective:p.objective.slice(0,6000),status:p.status,statusRecord:statusRecord(p),autoHandoff:p.autoHandoff===true,sharedCheckout:p.sharedCheckout===true,phase:p.activeTask?p.tasks.find(t=>t.id===p.activeTask)?.attempts.at(-1)?.phase||null:null,provider:p.activeTask?p.tasks.find(t=>t.id===p.activeTask)?.attempts.at(-1)?.provider||null:null,revision:p.revision,retryAt:p.retryAt,nextAction:p.nextAction,activeTask:p.activeTask,handoff:p.handoff.slice(-2000),verifiedSha:p.verifiedSha||null,reviewed:p.reviewed||null,appliedAt:p.appliedAt||null,worktree:p.worktree||null,lastBackup:p.lastBackup||null,tasks:p.tasks.map(t=>({id:t.id,title:t.title,kind:t.kind,status:t.status,acceptance:t.acceptance.slice(0,600),lastAttempt:t.attempts.length?{...t.attempts.at(-1),engineeringHandoff:undefined,tests:t.attempts.at(-1).tests?.map(x=>({exitCode:x.exitCode,command:x.command,output:x.output?.slice(-1500)})),error:t.attempts.at(-1).error?.slice(-2000)}:null}))};}
+function summary(p,evidence){return {id:p.id,name:p.name,repoPath:p.repoPath,scopeKind:p.scopeKind||'git',sourceObjectiveId:p.sourceObjectiveId||null,codeReviewVerdict:p.codeReviewVerdict||null,objective:p.objective.slice(0,6000),status:p.status,statusRecord:statusRecord(p,evidence),autoHandoff:p.autoHandoff===true,sharedCheckout:p.sharedCheckout===true,phase:p.activeTask?p.tasks.find(t=>t.id===p.activeTask)?.attempts.at(-1)?.phase||null:null,provider:p.activeTask?p.tasks.find(t=>t.id===p.activeTask)?.attempts.at(-1)?.provider||null:null,revision:p.revision,retryAt:p.retryAt,nextAction:p.nextAction,activeTask:p.activeTask,handoff:p.handoff.slice(-2000),verifiedSha:p.verifiedSha||null,reviewed:p.reviewed||null,appliedAt:p.appliedAt||null,worktree:p.worktree||null,lastBackup:p.lastBackup||null,tasks:p.tasks.map(t=>({id:t.id,title:t.title,kind:t.kind,status:t.status,acceptance:t.acceptance.slice(0,600),lastAttempt:t.attempts.length?{...t.attempts.at(-1),engineeringHandoff:undefined,tests:t.attempts.at(-1).tests?.map(x=>({exitCode:x.exitCode,command:x.command,output:x.output?.slice(-1500)})),error:t.attempts.at(-1).error?.slice(-2000)}:null}))};}
 class ForemanApi{
  constructor(foreman,{conversationExists=()=>false,pickProjectDocument=null}={}){
   this.foreman=foreman;this.conversationExists=conversationExists;this.pickProjectDocument=pickProjectDocument;this.imports=new Map();
  }
  async dispatch(type,payload={},requestId=crypto.randomUUID(),source='desktop'){
   const f=this.foreman;if(!f)throw new Error('Project runtime is unavailable');
-  if(type==='project.list')return {projects:f.list().map(p=>({id:p.id,name:p.name,status:p.status,statusRecord:statusRecord(p),provider:p.activeTask?p.tasks.find(t=>t.id===p.activeTask)?.attempts.at(-1)?.provider||null:null,revision:p.revision,objective:p.objective.slice(0,500),nextAction:p.nextAction}))};
+  if(type==='project.list')return {projects:f.list().map(p=>({id:p.id,name:p.name,status:p.status,statusRecord:statusRecord(p,p.sharedCheckout?f.continuityEvidence(p):null),provider:p.activeTask?p.tasks.find(t=>t.id===p.activeTask)?.attempts.at(-1)?.provider||null:null,revision:p.revision,objective:p.objective.slice(0,500),nextAction:p.nextAction}))};
   if(type==='project.get'){
-   const saved=f.get(payload.id),p=summary(saved);const events=f.events(p.id,Number.isSafeInteger(payload.after)?payload.after:0).map(e=>({...e,detail:e.detail.slice(0,500)}));
+   const saved=f.get(payload.id),p=summary(saved,saved.sharedCheckout?f.continuityEvidence(saved):null);const events=f.events(p.id,Number.isSafeInteger(payload.after)?payload.after:0).map(e=>({...e,detail:e.detail.slice(0,500)}));
    // LAN frames stay bounded; detailed execution evidence remains in durable storage.
    p.tasks=p.tasks.slice(-20);for(const t of p.tasks)if(t.lastAttempt)t.lastAttempt.tests=t.lastAttempt.tests?.slice(-3);
    for(const t of p.tasks)if(t.lastAttempt){t.lastAttempt.error=t.lastAttempt.error?.slice(-500);t.lastAttempt.summary=t.lastAttempt.summary?.slice(-500);for(const test of t.lastAttempt.tests||[])test.output=test.output?.slice(-500);}
@@ -104,7 +110,7 @@ class ForemanApi{
   if(type==='project.context'){
    if(source!=='desktop')throw new Error('Edit project context on Windows');
    const p=f.updateContext(payload,requestId,this.conversationExists);
-   return {project:{...summary(p),context:{...projectContext(p),primaryConversationId:p.conversationId||null}}};
+   return {project:{...summary(p,p.sharedCheckout?f.continuityEvidence(p):null),context:{...projectContext(p),primaryConversationId:p.conversationId||null}}};
   }
   if(type==='project.register') {if(source!=='desktop')throw new Error('Register project paths on Windows');return {project:summary(await f.create(payload))};}
   if(type==='task.control'){

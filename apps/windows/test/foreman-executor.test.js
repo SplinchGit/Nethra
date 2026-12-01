@@ -18,12 +18,18 @@ test('shared checkout keeps both providers on main and verifies a separate snaps
  executor.command=async cwd=>{assert.notEqual(cwd,repo);assert.equal(fs.readFileSync(path.join(cwd,'answer.js'),'utf8'),'module.exports = 3;\n');return {exitCode:0,stdout:'pass',stderr:''};};
  const p={id:'shared',sharedCheckout:true,autoHandoff:true,objective:'Fix answer',...await executor.inspect({repoPath:repo,verification:[{command:['node','--version']}]})};
  const task={id:'t',kind:'codex',title:'Set answer',acceptance:'Answer is three',files:['answer.js'],attempts:[{}]};
- const options={signal:new AbortController().signal,checkpoint:fields=>{Object.assign(task.attempts.at(-1),fields);if(fields.worktree)p.worktree=fields.worktree;}};
+ const observations=[];
+ const observeWriter=state=>{
+  assert.equal(fs.existsSync(path.join(repo,'.git','nethra-writer.lock')),state==='acquired');
+  observations.push(state);
+ };
+ const options={signal:new AbortController().signal,observeWriter,checkpoint:fields=>{Object.assign(task.attempts.at(-1),fields);if(fields.worktree)p.worktree=fields.worktree;}};
  await assert.rejects(executor.run(p,task,options),/handoff is ready/i);task.attempts.push({});
  const result=await executor.run(p,task,options);
  assert.equal(git('rev-parse','HEAD'),head);assert.equal(git('branch','--show-current'),'main');
  assert.equal(fs.readFileSync(path.join(repo,'owner.txt'),'utf8'),'owner edit\n');
  assert.equal(fs.readFileSync(path.join(repo,'answer.js'),'utf8'),'module.exports = 3;\n');
+ assert.deepEqual(observations,['acquired','released','acquired','released']);
  assert.equal(result.sharedSourceHash,await executor.sourceHash(repo,false,p.scopeKind));
  // A failed verifier may have left an untracked file in its checkpoint. The next
  // verification must reflect the current canonical manifest, not that leftover.
