@@ -3,6 +3,20 @@ const {createHash}=require('node:crypto');
 const {NethraAttention}=require('./nethra-attention');
 const {engineerOwnsCheckout,needsFreshProposalReview}=require('./foreman');
 
+function verifiedDelivery(project,foreman){
+  if(!engineerOwnsCheckout(project)||project.status!=='COMPLETED'||!Number.isSafeInteger(project.appliedAt)||project.appliedAt<=0||
+     project.codeReviewVerdict!=='READY'||!project.tasks.every(task=>task.status==='COMPLETED')||
+     !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(project.verifiedSha)||needsFreshProposalReview(project))return null;
+  const pushed=foreman.continuityEvidence(project).lastPushedSha;
+  if(!pushed||!project.verifiedSha.startsWith(pushed))return null;
+  const task=project.tasks.at(-1);
+  const attempt=task?.attempts?.findLast(a=>a.status==='COMPLETED'&&a.headSha===project.verifiedSha);
+  if(!attempt?.tests?.length||attempt.tests.some(check=>check.exitCode!==0))return null;
+  return {sha:project.verifiedSha,title:task.title.slice(0,240),acceptance:String(task.acceptance||'').slice(0,400),
+    result:String(attempt.summary||project.handoff||'').slice(0,320),
+    checks:attempt.tests.slice(0,5).map(check=>Array.isArray(check.command)?check.command.join(' ').slice(0,120):'Verification check')};
+}
+
 /** The objective's read-only view of durable Work Activity state. */
 function createWorkStatus(foreman){
   return id=>{
@@ -12,7 +26,7 @@ function createWorkStatus(foreman){
       // Nethra candidates are applied only after separate owner review. Their
       // attempts deliberately have no automatic promotion receipt.
       if(Number.isSafeInteger(project.appliedAt)&&project.appliedAt>0)promoted.push(project.appliedAt);
-      return {status:project.status,needsFreshReview:needsFreshProposalReview(project),engineerOwnsCheckout:engineerOwnsCheckout(project),pausedByObjective:project.pausedByObjective||null,sharedCheckout:project.sharedCheckout===true,codeReviewVerdict:project.codeReviewVerdict||null,sourceObjectiveId:project.sourceObjectiveId||null,conversationId:project.conversationId||null,coordinationBrief:project.coordinationBrief,retryAt:project.retryAt,nextAction:project.nextAction,blocker:project.status==='BLOCKED'?project.handoff:null,promotedAt:promoted.length?Math.max(...promoted):null};
+      return {status:project.status,delivery:verifiedDelivery(project,foreman),needsFreshReview:needsFreshProposalReview(project),engineerOwnsCheckout:engineerOwnsCheckout(project),pausedByObjective:project.pausedByObjective||null,sharedCheckout:project.sharedCheckout===true,codeReviewVerdict:project.codeReviewVerdict||null,sourceObjectiveId:project.sourceObjectiveId||null,conversationId:project.conversationId||null,coordinationBrief:project.coordinationBrief,retryAt:project.retryAt,nextAction:project.nextAction,blocker:project.status==='BLOCKED'?project.handoff:null,promotedAt:promoted.length?Math.max(...promoted):null};
     }catch{return null;}
   };
 }

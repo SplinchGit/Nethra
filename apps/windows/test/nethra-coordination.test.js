@@ -284,3 +284,108 @@ test('a continuous task with the owner brief proceeds on one provider, starts on
  assert.equal(task.status,'WAITING_FOR_USER');assert.equal(started.length,2,'only one automatic repair per failure type');
  assert.match(task.questions.at(-1).question,/patch does not apply/);
 });
+
+test('continuous follow-up uses verified delivery across restart and filters a repeated proposal',async t=>{
+ const {createWorkStatus}=require('../src/nethra-work-status');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nethra-feedback-'));
+ let now=Date.now(),store=new NethraStore(dir,{now:()=>now});
+ t.after(()=>{store.close();fs.rmSync(dir,{recursive:true,force:true});});
+ let task=store.create({goal:'Self Improvement',allowCodeWork:true,conversationId:'chat',continuous:true});
+ task=store.configure(task.id,{coordinateSelfImprovement:true},task.revision,'enable');
+ store.chatTurn(task.id,'GPT brief: Improve engineering continuity.','brief',{conversationId:'chat'});
+ const title='Recover interrupted verification.',sha='a'.repeat(40);
+ const project={id:'first',sharedCheckout:true,sourceObjectiveId:task.id,conversationId:'chat',coordinationBrief:'Improve engineering continuity.',status:'COMPLETED',codeReviewVerdict:'READY',verifiedSha:sha,
+  nextAction:'Review next steps',tasks:[{title,acceptance:'Resume at the last verified check.',status:'COMPLETED',attempts:[{status:'COMPLETED',headSha:sha,tests:[{command:['node','restart.js'],exitCode:0}]}]}]};
+ const foreman={get:id=>id==='first'?project:{...project,id,status:'DRAFT'},continuityEvidence:()=>({lastPushedSha:'aaaaaaa'})};
+ const workStatus=createWorkStatus(foreman),drafts=[],questions=[];
+ const tools={workStatus,async execute(name,args){
+  if(name==='propose_code_work'){drafts.push(args.task);return {workId:'second'};}
+  questions.push(args.question);
+  return {advice:'Friction: missing recovery evidence. Improvement: '+(name==='consult_codex'?title:'Measure recovery duration.')+' Test: Measure elapsed time on three interrupted verification runs.'};
+ }};
+ task=store.get(task.id);
+ store.update(task.id,{coordination:{stage:'tracking',workId:'first',brief:project.coordinationBrief,advisors:{}}});
+ const wake=()=>runCoordination(store.get(task.id),{store,tools,now:()=>now});
+ await wake();
+ assert.equal(store.get(task.id).coordination.stage,'tracking','verification alone cannot close the cycle');
+ project.appliedAt=++now;
+ project.verifiedSha='b'.repeat(40);
+ assert.equal(workStatus('first').delivery,null,'a push receipt for a different commit cannot advance work');
+ project.verifiedSha=sha;
+ const check=project.tasks[0].attempts[0].tests[0];
+ check.exitCode=1;
+ assert.equal(workStatus('first').delivery,null,'a failed check cannot advance work');
+ check.exitCode=0;
+ await wake();
+ store.close();store=new NethraStore(dir,{now:()=>now});
+ await wake();
+ assert.deepEqual(drafts,['Measure recovery duration.']);
+ for(const question of questions){assert.ok(question.includes(title));assert.ok(question.includes(sha));assert.match(question,/node restart\.js/);}
+ assert.equal(questions.length,2);
+ assert.equal(store.get(task.id).coordination.completedWork.length,1);
+ assert.equal(store.get(task.id).coordination.workId,'second');
+});
+
+test('two engineering deliveries feed the next reviewed draft through the normal coordination tools',async t=>{
+ const {execFileSync}=require('node:child_process');
+ const {Foreman}=require('../src/foreman');
+ const {ForemanExecutor}=require('../src/foreman-executor');
+ const {NethraTools}=require('../src/nethra-tools');
+ const {createWorkStatus}=require('../src/nethra-work-status');
+ const {createCodeWorkProposer}=require('../src/nethra-code-work');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nethra-two-cycles-'));
+ const repo=path.join(dir,'repo'),scope=path.join(repo,'apps','windows'),remote=path.join(dir,'remote');
+ fs.mkdirSync(scope,{recursive:true});
+ const git=(...args)=>execFileSync('git',args,{cwd:repo,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
+ git('init','-b','main');git('init','--bare',remote);git('remote','add','origin',remote);
+ git('config','user.email','fixture@localhost');git('config','user.name','Fixture Engineer');
+ git('config','commit.gpgsign','false');
+ const source=path.join(scope,'count.cjs');
+ fs.writeFileSync(source,'module.exports = input => input.length;');
+ git('add','.');git('commit','-m','Initial count');
+ let now=Date.now(),store=new NethraStore(path.join(dir,'tasks'),{now:()=>now});
+ const executor=new ForemanExecutor(path.join(dir,'executor'));
+ const foreman=new Foreman(path.join(dir,'work'),{executor:{inspect:async()=>({})}});
+ t.after(()=>{store.close();foreman.close();fs.rmSync(dir,{recursive:true,force:true});});
+ let task=store.create({goal:'Self Improvement',readRoots:[repo],allowCodeWork:true,continuous:true,conversationId:'chat'});
+ task=store.configure(task.id,{coordinateSelfImprovement:true},task.revision,'enable');
+ store.chatTurn(task.id,'GPT brief: Improve the character count.','brief',{conversationId:'chat'});
+ const changes=['Handle absent input.','Count Unicode code points.'];
+ const evidence=[],reviews=[];
+ const proposeCodeWork=createCodeWorkProposer({foreman,nethraRepository:repo});
+ function tools(){
+  return new NethraTools({store,workStatus:createWorkStatus(foreman),proposeCodeWork,
+   codexStatus:async()=>({ready:true}),advisorLimits:{check:async()=>({available:true}),invalidate(){}},
+   codexConsult:async({messages})=>{
+    const prompt=messages.at(-1).content;
+    if(prompt.includes('Review this exact Nethra code proposal')){reviews.push(prompt);return {content:'VERDICT: READY. Scoped fixture change.'};}
+    const second=prompt.includes('Recorded outcome: Absent input passed; emoji length measured as 2.');
+    if(second)assert.ok(prompt.includes(evidence[0]));
+    return {content:'Friction: inaccurate character counts. Improvement: '+changes[Number(second)]+' Test: Verify the count for absent input'+(second?' and a single emoji.':' and an ASCII word.')};
+   }});
+ }
+ const wake=()=>runCoordination(store.get(task.id),{store,tools:tools(),now:()=>now});
+ for(const [index,title] of changes.entries()){
+  await wake();
+  const p=foreman.get(store.get(task.id).coordination.workId);
+  assert.equal(p.tasks[0].title,title);assert.equal(p.codeReviewVerdict,'READY');assert.equal(p.status,'DRAFT');
+  const release=await executor.acquireWriter(p);
+  try{
+   // A fixture engineer implements the selected change. Both checks and pushes run against real Git.
+   fs.writeFileSync(source,index?'module.exports = input => [...(input ?? "")].length;':'module.exports = input => (input ?? "").length;');
+   const check="const assert=require('node:assert/strict'),count=require('./count.cjs');assert.equal(count(null),0);assert.equal(count('abc'),3);console.log(count(String.fromCodePoint(0x1f642)));";
+   const measured=Number(execFileSync(process.execPath,['-e',check],{cwd:scope,encoding:'utf8'}));
+   assert.equal(measured,index?1:2);
+   git('add','apps/windows/count.cjs');git('commit','-m',title);git('push','origin','main');
+   const sha=git('rev-parse','HEAD');assert.equal(git('ls-remote','origin','refs/heads/main').split(/\s+/)[0],sha);evidence.push(sha);
+   const summary=index?'One emoji now counts as one code point.':'Absent input passed; emoji length measured as 2.';
+   Object.assign(p,{status:'COMPLETED',verifiedSha:sha,appliedAt:++now});
+   Object.assign(p.tasks[0],{status:'COMPLETED',attempts:[{status:'COMPLETED',headSha:sha,summary,tests:[{command:['node','count fixture'],exitCode:0}]}]});
+   foreman.save(p,'ENGINEERING_VERIFIED','Codex / OpenAI pushed '+sha+' to main.');
+  }finally{release();}
+  await wake();store.close();store=new NethraStore(path.join(dir,'tasks'),{now:()=>now});
+ }
+ assert.deepEqual(store.get(task.id).coordination.completedWork.map(item=>item.delivery.sha),evidence);
+ assert.equal(reviews.length,2);
+ assert.equal(foreman.list().length,2);
+});

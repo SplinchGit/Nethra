@@ -57,6 +57,16 @@ function proposal(advice){
   if(!fields.Improvement||!fields.Test||fields.Improvement.length>240||fields.Test.length<30||fields.Test.length>400)return null;
   return {task:fields.Improvement,acceptance:fields.Test};
 }
+function feedbackQuestion(state){
+  const receipts=(state.completedWork||[]).slice(-3).reverse().map(item=>{
+    const result=item.delivery;
+    return result?`${result.sha} | Change: ${result.title} | Target: ${result.acceptance} | Passed: ${result.checks.join(', ')} | Recorded outcome: ${result.result||'No measurement recorded'}`:item.summary;
+  }).filter(Boolean);
+  const history=receipts.length?'\nPropose unfinished work. Use the recorded results to identify a remaining gap. Propose a distinct change and a measurable test. Recent completed work: '+receipts.join('\n'):'';
+  return (BRIEF+(state.brief?'\nOwner brief: '+state.brief:'')+history).slice(0,3000);
+}
+const comparableTitle=text=>String(text||'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+
 function decision(state){
   const proposals=Object.fromEntries(PROVIDERS.map(p=>[p,proposal(state.advisors[p]?.advice)]));
   const same=proposals.codex&&JSON.stringify(proposals.codex)===JSON.stringify(proposals.claude);
@@ -149,6 +159,17 @@ async function runCoordination(task,{tools,store,checkpoint,signal,token,startWo
     await persist({summary:'Resuming the interrupted consultation.'},'COORDINATION_RESUMED');
   }
   if(state.stage==='consulting'){
+    // Upgrade recent receipts written by hosts that retained only the next-action text.
+    const history=state.completedWork||[];
+    const completedWork=history.map((item,index)=>{
+      if(item.delivery||index<history.length-3)return item;
+      const work=tools.workStatus?.(item.id);
+      return work?.delivery&&work.sourceObjectiveId===task.id&&work.conversationId===task.conversationId?{...item,delivery:work.delivery}:item;
+    });
+    if(completedWork.some((item,index)=>item!==history[index])){
+      state={...state,completedWork};
+      await persist({},'COORDINATION_DELIVERY_RESTORED');
+    }
     // A continuous task works with one engineer at a time: the preferred one first, the other only
     // when the first is resting or gave nothing usable, so neither allowance is spent twice on a step.
     const order=unattended()?[preferred(),...PROVIDERS.filter(p=>p!==preferred())]:PROVIDERS;
@@ -164,12 +185,13 @@ async function runCoordination(task,{tools,store,checkpoint,signal,token,startWo
       await persist({summary:`Consulting ${provider==='codex'?'Codex':'Claude'}.`},'COORDINATION_CONSULTING');
       let receipt;
       try{
-        const receipts=(state.completedWork||[]).slice(-3).reverse().map(item=>String(item.summary||'').trim()).filter(Boolean).join(' | ');
-        const history=receipts?'\nPropose unfinished work. Recent completed work: ':'';
-        const question=`${BRIEF}${state.brief?`\nOwner brief: ${state.brief}`:''}${history}`;
-        const result=await tools.execute(`consult_${provider}`,{question:question+receipts.slice(0,Math.max(0,1200-question.length))},current,{signal,token});
+        const result=await tools.execute(`consult_${provider}`,{question:feedbackQuestion(state)},current,{signal,token});
         if(!result?.advice?.trim())throw Error('Advisor returned no usable advice');
         receipt={status:'completed',advice:result.advice.slice(0,2800),model:result.model,at:now()};
+        const candidate=proposal(receipt.advice);
+        if(candidate&&completedWork.some(item=>item.delivery&&comparableTitle(candidate.task)===comparableTitle(item.delivery.title))){
+          receipt.advice='This proposal repeats a verified change. A distinct improvement and test are needed.';
+        }
       }catch(error){
         signal?.throwIfAborted();
         receipt={status:'waiting',reason:String(error.message).slice(0,300),retryAt:Number.isFinite(error.retryAt)?Math.max(now()+1000,error.retryAt+60_000):now()+COORDINATION_RECHECK_MS};
@@ -221,6 +243,10 @@ async function runCoordination(task,{tools,store,checkpoint,signal,token,startWo
       state={...state,draftReview:summarizeAdvice(result.review)};
       return ask(`The approved pilot needs a clearer scope or test before I can save a draft. ${state.draftReview} Reply “GPT brief: …” with the change you want reviewed.`, 'revision_needed');
     }
+    if(result.status==='COMPLETED'){
+      state={...state,draftReview:'The reviewed proposal resolves to work already completed. Choose a different measurable improvement.'};
+      return ask(state.draftReview+' Reply “GPT brief: …” to change direction.','revision_needed');
+    }
     state={...state,stage:'tracking',workId:result.workId};
     await persist({summary:draftStartMessage(tools.workStatus?.(result.workId))},'COORDINATION_DRAFT_READY');
   }
@@ -260,7 +286,10 @@ async function runCoordination(task,{tools,store,checkpoint,signal,token,startWo
   }
   if(work.status==='BLOCKED')return ask(`Engineering is blocked: ${work.blocker||work.nextAction||'The last attempt failed.'} The saved work needs repair before it can continue.`, 'tracking');
   if(work.status==='COMPLETED'){
-    const completedWork=[...(state.completedWork||[]).filter(item=>item.id!==state.workId),{id:state.workId,at:now(),summary:work.nextAction}].slice(-50);
+    if(work.engineerOwnsCheckout&&(!work.delivery||work.sourceObjectiveId!==task.id||work.conversationId!==task.conversationId)){
+      return sleep(now()+COORDINATION_RECHECK_MS,'Waiting for the linked engineering record to confirm a pushed commit and passing checks before planning the next improvement.');
+    }
+    const completedWork=[...(state.completedWork||[]).filter(item=>item.id!==state.workId),{id:state.workId,at:now(),summary:work.nextAction,...(work.delivery?{delivery:work.delivery}:{})}].slice(-50);
     state={stage:'consulting',advisors:{},...carry(),completedWork};
     return persist({status:'SLEEPING',nextWakeAt:now()+1000,summary:`${work.nextAction||'Engineering completed.'} Preparing the next bounded improvement.`},'COORDINATION_WORK_COMPLETED');
   }
