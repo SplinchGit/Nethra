@@ -1,4 +1,5 @@
 "use strict";
+const {legacyModel}=require("./brand-compatibility");
 
 const {NEXT_80B_MODEL,NEXT_80B_THINKING_MODEL,NEXT_80B_THINKING_Q4_MODEL,OFFICIAL_THINKING_Q4_SOURCE}=require('./nethra-models');
 
@@ -20,7 +21,15 @@ const retiredLocalSelections=new Set([
   "hf.co/unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF:Q3_K_M",
   "hf.co/unsloth/Qwen3-Next-80B-A3B-Thinking-GGUF:Q3_K_M"
 ]);
-function normalizeModel(providerId,modelId){const provider=providerById(providerId);if(!provider||providerId==="custom")return String(modelId||"");if(providerId==="local"&&(modelId===OFFICIAL_THINKING_Q4_SOURCE||retiredLocalSelections.has(modelId)))return NEXT_80B_THINKING_Q4_MODEL;return provider.models.some(model=>model.id===modelId)?modelId:provider.defaultModel}
+function normalizeModel(providerId,modelId){
+  const provider=providerById(providerId);
+  if(!provider||providerId==="custom")return String(modelId||"");
+  if(providerId==="local"){
+    modelId=legacyModel(modelId);
+    if(modelId===OFFICIAL_THINKING_Q4_SOURCE||retiredLocalSelections.has(modelId))return NEXT_80B_THINKING_Q4_MODEL;
+  }
+  return provider.models.some(model=>model.id===modelId)?modelId:provider.defaultModel;
+}
 function credentialProviderId(providerId){return providerById(providerId)?.credentialId??null}
 // Saved tasks may still refer to legacy profiles. Keep them readable and runnable if their weights exist.
 function isSupportedLocalModel(model){return model===NEXT_80B_MODEL||model===NEXT_80B_THINKING_MODEL||providerById("local").models.some(item=>item.id===model)}

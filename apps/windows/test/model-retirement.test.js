@@ -7,6 +7,9 @@ const nextModel = "nethra-qwen3-next:80b-q3km";
 const previousNextModel = "hf.co/unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF:Q3_K_M";
 const q4 = "nethra-qwen3-next-thinking:80b-q4km";
 assert.deepEqual(providers.find(p => p.id === "local").models.map(m => m.id), ["qwen3:30b", q4]);
+for (const previousName of ["junction-qwen3-next-thinking:80b-q4km", "junction-qwen3-next-thinking:80b-q3km", "junction-qwen3-next:80b-q3km"]) {
+  assert.equal(normalizeLocalModel(previousName), q4, previousName);
+}
 assert.equal(normalizeLocalModel(nextModel), q4);
 assert.equal(normalizeLocalModel(previousNextModel), q4);
 assert.equal(normalizeLocalModel("nethra-qwen3-next-thinking:80b-q3km"), q4);
