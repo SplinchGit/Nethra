@@ -280,7 +280,7 @@ test("an older phone's deleted model selection runs on the retained PC model", a
     assert.equal(selected, "qwen3:30b");
     socket.receive({ protocolVersion: 1, type: "chat.send", requestId: "previous-80b", payload: { content: "hello", model: "junction-qwen3-next-thinking:80b-q4km" } });
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(selected, "nethra-qwen3-next-thinking:80b-q4km");
+    assert.equal(selected, "junction-qwen3-next-thinking:80b-q4km");
   } finally { await server.stop(); }
 });
 

@@ -5,7 +5,7 @@ const { ROUTING_SCHEMA, normalizeDecision, decisionAllowsDelegation, routingProm
 const { citationAudit, mergeResearch, renderCitations } = require("./research-coordinator");
 const { LocalAgentToolRegistry, compactResearchContext, isOngoingRequest } = require("./local-agent-tools");
 const { providers, isSupportedLocalModel } = require("./model-catalog");
-const { NEXT_80B_MODEL, NEXT_80B_THINKING_Q4_MODEL, Q4_CONTEXT_TOKENS, Q4_OUTPUT_TOKENS, Q4_SAMPLING, Q4_LOAD_OPTIONS, isNextThinkingModel } = require("./nethra-models");
+const { assertResponseModel,profileTag, NEXT_80B_MODEL, NEXT_80B_THINKING_Q4_MODEL, Q4_CONTEXT_TOKENS, Q4_OUTPUT_TOKENS, Q4_SAMPLING, Q4_LOAD_OPTIONS, isNextThinkingModel } = require("./nethra-models");
 const { environmentContext } = require("./assistant-environment");
 const { ModelWarmer } = require("./model-warmer");
 const { isSelfCapabilityQuestion, capabilityResult } = require('./self-capabilities');
@@ -176,8 +176,8 @@ class LocalAgentRuntime {
     if (!isSupportedLocalModel(model)) return null;
     if (!this.modelWarmers.has(model)) this.modelWarmers.set(model, new ModelWarmer({
       fetchImpl: this.fetch, ollamaUrl: this.ollamaUrl, model,
-      contextTokens: model === NEXT_80B_THINKING_Q4_MODEL ? Q4_CONTEXT_TOKENS : DEFAULT_CONTEXT_TOKENS,
-      loadOptions: model === NEXT_80B_THINKING_Q4_MODEL ? Q4_LOAD_OPTIONS : {},
+      contextTokens: profileTag(model) === NEXT_80B_THINKING_Q4_MODEL ? Q4_CONTEXT_TOKENS : DEFAULT_CONTEXT_TOKENS,
+      loadOptions: profileTag(model) === NEXT_80B_THINKING_Q4_MODEL ? Q4_LOAD_OPTIONS : {},
       retention: () => this.warmer.keepAlive(),
       freeMemory: this.warmer.freeMemory
     }));
@@ -204,7 +204,7 @@ class LocalAgentRuntime {
     catch (error) {
       if (signal?.aborted || error?.name === "AbortError" || error?.name === "TimeoutError") throw error;
       if (!isResourceFailure(error?.message)) throw error;
-      if (options.noResourceRetry || model === NEXT_80B_THINKING_Q4_MODEL) throw new Error(resourceFailureMessage(error.message));
+      if (options.noResourceRetry || profileTag(model) === NEXT_80B_THINKING_Q4_MODEL) throw new Error(resourceFailureMessage(error.message));
       // One bounded recovery: release every resident runner so Ollama re-reads
       // free VRAM, then retry exactly once. A second failure is reported, not
       // retried, so an exhausted host cannot loop.
@@ -236,7 +236,7 @@ class LocalAgentRuntime {
     // The installed Qwen3 30B tag is the 2507 thinking-only variant. With
     // think:false it emits private reasoning in content instead of the
     // separate thinking field, so never send that combination.
-    const q4 = model === NEXT_80B_THINKING_Q4_MODEL;
+    const q4 = profileTag(model) === NEXT_80B_THINKING_Q4_MODEL;
     if (q4) {
       messages = [...messages];
       const fit = fitContext(messages, tools, { contextTokens: Q4_CONTEXT_TOKENS, reserveTokens: Q4_OUTPUT_TOKENS + 256 });
@@ -283,6 +283,7 @@ class LocalAgentRuntime {
       const consume = async line => {
         if (!line.trim()) return;
         const event = JSON.parse(line); if (event.error) throw new Error(event.error);
+        assertResponseModel(model,event);
         if (firstTokenAt === null && (event.message?.thinking || event.message?.content || event.message?.tool_calls?.length)) { firstTokenAt = Date.now(); await options.onPhase?.({ phase: event.message?.content ? "responding" : "thinking", firstTokenMs: firstTokenAt - streamStarted }); }
         if (firstContentAt === null && event.message?.content) { firstContentAt = Date.now(); if (firstTokenAt !== firstContentAt) await options.onPhase?.({ phase: "responding", firstContentMs: firstContentAt - streamStarted }); }
         content += event.message?.content || ""; thinking += event.message?.thinking || "";
@@ -320,8 +321,10 @@ class LocalAgentRuntime {
       if (response.status === 404 && model === "gemma3:1b" && /not found|pull/i.test(String(payload?.error || ""))) {
         throw new Error("Gemma 3 1B is optional and is not installed on this PC. Run `ollama pull gemma3:1b` to install it, then retry.");
       }
+      if (response.status === 404) throw new Error(`Ollama could not find the requested model ${model}: ${payload?.error || 'not installed'}`);
       throw new Error(payload?.error || `Local agent returned HTTP ${response.status}.`);
     }
+    assertResponseModel(model,payload);
     if (!payload?.message) throw new Error("Ollama returned no assistant message.");
     if(payload.message.thinking)await options.onThinking?.({characters:String(payload.message.thinking).length,state:"thinking"});
     return payload;
@@ -332,7 +335,7 @@ class LocalAgentRuntime {
    * Resolves true only when this call actually loaded the model.
    */
   async prewarm(model = "qwen3:30b", { reason = "status", priority = "background", force = false } = {}) {
-    if (model === NEXT_80B_THINKING_Q4_MODEL && !force) return false;
+    if (profileTag(model) === NEXT_80B_THINKING_Q4_MODEL && !force) return false;
     const warmer = this.warmerFor(model);
     if (!warmer) return false;
     const result = await warmer.warm({ reason, priority, force }).catch(() => null);
@@ -418,7 +421,7 @@ class LocalAgentRuntime {
     // total would make the owner's metrics line contradict itself.
     const started = Date.now();
     const modelEntry = providers.find(provider => provider.id === "local")?.models.find(item => item.id === model);
-    const thinkingEnabled = model === "qwen3:30b" || isNextThinkingModel(model) || (model === NEXT_80B_MODEL || modelEntry?.thinking === false ? false : typeof thinking === "boolean" ? thinking : process.env.NETHRA_OLLAMA_THINK === "true");
+    const thinkingEnabled = model === "qwen3:30b" || isNextThinkingModel(model) || (profileTag(model) === NEXT_80B_MODEL || modelEntry?.thinking === false ? false : typeof thinking === "boolean" ? thinking : process.env.NETHRA_OLLAMA_THINK === "true");
     const latency = { queueMs: Number(timing.queueMs) || 0, coldStart: Boolean(timing.coldStart), firstTokenMs: null, firstContentMs: null };
     const onPhase = async event => {
       if (event.phase === "thinking" && latency.firstTokenMs === null) latency.firstTokenMs = Date.now() - started;

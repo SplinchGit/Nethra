@@ -36,7 +36,7 @@ object PcModelWarmup {
             if (!paired) return@launch
             val config = UserPrefsRepository(app).providerConfigFlow.first()
             if (config.providerId != "local") return@launch
-            val selectedModel = ModelCatalog.normalizeModelId("local", config.modelId)
+            val selectedModel = ModelCatalog.normalizeModelId("local", config.modelId.ifBlank { config.workhorseModel })
             val now = SystemClock.elapsedRealtime()
             synchronized(this@PcModelWarmup) {
                 if (selectedModel == lastRequestModel && now - lastRequestAt < MIN_INTERVAL_MS) return@launch
@@ -46,7 +46,7 @@ object PcModelWarmup {
             val client = NethraClient(app)
             val result = runCatching { client.request("nethra.warm", mapOf("reason" to reason, "model" to selectedModel)) }
                 // An older PC host does not know nethra.warm; its status check also warms.
-                .recoverCatching { error -> if (error.message?.contains("Unsupported Nethra operation") == true) client.request("nethra.status") else throw error }
+                .recoverCatching { error -> if (error.message?.contains("Unsupported Nethra operation") == true) client.request("nethra.status", mapOf("warm" to false)) else throw error }
                 .getOrNull()
             @Suppress("UNCHECKED_CAST")
             val model = (result?.get("model") as? Map<String, Any?>) ?: (result?.get("modelState") as? Map<String, Any?>)

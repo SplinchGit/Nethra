@@ -1,6 +1,10 @@
 package com.splinch.nethra.feature.projects
 
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.junit4.createComposeRule
+import org.junit.Rule
 import androidx.room.Room
 import com.splinch.nethra.app.MainActivity
 import com.splinch.nethra.data.database.NethraDatabase
@@ -11,6 +15,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TaskNotificationTest {
+    @get:Rule val compose = createComposeRule()
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test fun ownerActionsHaveDistinctIntentTargetsAndSurviveLocalRestart() {
@@ -58,6 +63,89 @@ class TaskNotificationTest {
         assertEquals("question-1", invitation.getStringExtra(MainActivity.EXTRA_INVITATION_QUESTION_ID))
         assertEquals("delivery-1", invitation.getStringExtra(MainActivity.EXTRA_INVITATION_COMMAND_ID))
         assertFalse(invitation.getBooleanExtra(MainActivity.EXTRA_OPEN_VOICE, false))
+    }
+
+    @Test fun approvalRedeliveryAfterHistoryCommitKeepsOneReviewTarget() = runBlocking {
+        val dbName = "alert-restart-${java.util.UUID.randomUUID()}.db"
+        fun openDb() = Room.databaseBuilder(context, NethraDatabase::class.java, dbName).build()
+        class InterruptedBeforeAlert : RuntimeException()
+        val offline = object : android.content.ContextWrapper(context) {
+            override fun getSystemService(name: String): Any? {
+                if (name == android.content.Context.NOTIFICATION_SERVICE) throw InterruptedBeforeAlert()
+                return super.getSystemService(name)
+            }
+        }
+        val args = org.json.JSONObject().put("eventId", "event-1").put("taskId", "task-1")
+            .put("approvalId", "approval-1").put("title", "Review needed").put("body", "Review the draft")
+        var db = openDb()
+        try {
+            try {
+                NotificationHelper.showTaskOutcome(offline, args, dao = db.feedDao())
+                fail("Expected interruption after the feed commit")
+            } catch (_: InterruptedBeforeAlert) { }
+            db.close()
+            db = openDb()
+            val result = NotificationHelper.showTaskOutcome(offline, args, dao = db.feedDao())
+            assertTrue(result.getBoolean("historySaved"))
+            assertTrue(result.getBoolean("duplicate"))
+            val row = db.feedDao().getAll().single()
+            assertEquals("event-1", row.id)
+            assertEquals(FeedStatus.NEW, row.status)
+            assertEquals("nethra-task:task-1", row.threadKey)
+            assertEquals("review_approval:approval-1", row.actionHint)
+            assertEquals("PAIRED_HOST", row.provenance)
+            val intent = requireNotNull(NotificationHelper.feedTaskIntent(context, row.source, row.threadKey, row.actionHint))
+            val task = mapOf("id" to "task-1", "goal" to "Draft", "status" to "WAITING_FOR_USER")
+            var pending = "approval-1"
+            val reads = mutableListOf<String?>()
+            val writes = mutableListOf<String>()
+            val screen = StateRestorationTester(compose)
+            screen.setContent {
+                NethraPanel(initialTaskId = intent.getStringExtra(MainActivity.EXTRA_TASK_ID),
+                    initialApprovalId = intent.getStringExtra(MainActivity.EXTRA_APPROVAL_ID),
+                    requestTask = { type, payload ->
+                        when (type) {
+                            "nethra.list" -> mapOf("objectives" to listOf(task))
+                            "nethra.get" -> {
+                                check(payload["id"] == task["id"])
+                                val target = payload["approvalId"] as String?
+                                reads.add(target)
+                                val available = target == null || target == pending
+                                val approval = mapOf("id" to pending, "tool" to pending, "status" to "PENDING")
+                                mapOf("task" to task, "approvalUnavailable" to !available,
+                                    "approvals" to if (available) listOf(approval) else emptyList())
+                            }
+                            "nethra.status", "nethra.reunion" -> emptyMap()
+                            else -> { writes.add(type); emptyMap() }
+                        }
+                    })
+            }
+            fun awaitText(text: String) = compose.waitUntil(10_000) {
+                compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            awaitText("Approval · approval-1")
+            compose.runOnIdle { pending = "approval-2" }
+            screen.emulateSavedInstanceStateRestore()
+            awaitText("This approval is no longer pending")
+            compose.onNodeWithText("Approve exact action").assertDoesNotExist()
+            compose.onNodeWithText("Reject").assertDoesNotExist()
+            compose.onNodeWithText("All tasks").performClick()
+            awaitText("View details")
+            screen.emulateSavedInstanceStateRestore()
+            awaitText("View details")
+            compose.runOnIdle { assertTrue(reads.isNotEmpty() && reads.all { it == "approval-1" }) }
+            compose.onNodeWithText("View details").performScrollTo().performClick()
+            awaitText("Approval · approval-2")
+            compose.onNodeWithText("Approve exact action").assertIsEnabled()
+            compose.onNodeWithText("Reject").assertIsEnabled()
+            compose.runOnIdle {
+                assertNull(reads.last())
+                assertTrue(writes.isEmpty())
+            }
+        } finally {
+            db.close()
+            context.deleteDatabase(dbName)
+        }
     }
 
     @Test fun duplicateDeliveryKeepsDismissedHistory() = runBlocking {

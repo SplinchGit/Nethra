@@ -71,6 +71,12 @@ object NotificationHelper {
         }
     }
 
+    fun feedTaskIntent(context: Context, source: String, thread: String?, hint: String?): Intent? {
+        val taskId = thread?.takeIf { source == "Nethra" && it.startsWith("nethra-task:") }
+            ?.removePrefix("nethra-task:")?.takeIf { it.isNotBlank() } ?: return null
+        return taskIntent(context, taskId, hint?.takeIf { it.startsWith("review_approval:") }?.removePrefix("review_approval:"))
+    }
+
     fun taskIntent(context: Context, taskId: String, approvalId: String? = null, reply: Boolean = false, invitationQuestionId: String? = null, invitationCommandId: String? = null): Intent = Intent(context, MainActivity::class.java).apply {
         data = android.net.Uri.Builder().scheme("nethra").authority("task").appendPath(taskId).apply {
             if (approvalId != null) appendPath("approval").appendPath(approvalId)
@@ -89,14 +95,15 @@ object NotificationHelper {
     }
 
     /** Persist in the existing feed before alerting. Retries preserve read/dismiss state. */
-    suspend fun showTaskOutcome(context: Context, args: org.json.JSONObject, commandId: String? = null, allowOwnerActions: Boolean = false, instanceId: String? = null, trackOutcomes: Boolean = false): org.json.JSONObject {
+    suspend fun showTaskOutcome(context: Context, args: org.json.JSONObject, commandId: String? = null, allowOwnerActions: Boolean = false, instanceId: String? = null, trackOutcomes: Boolean = false,
+        dao: com.splinch.nethra.data.database.feed.FeedDao = com.splinch.nethra.data.database.NethraDatabase.getInstance(context).feedDao()
+    ): org.json.JSONObject {
         val eventId = args.getString("eventId")
         val taskId = args.getString("taskId")
         require(eventId.length in 1..160 && taskId.length in 1..160)
         val approvalId = args.optString("approvalId").takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,160}")) }
         val title = args.getString("title").take(180)
         val body = args.getString("body").take(600)
-        val dao = com.splinch.nethra.data.database.NethraDatabase.getInstance(context).feedDao()
         val inserted = dao.insertNotificationOnce(com.splinch.nethra.feature.feed.model.FeedItemEntity(
             id = eventId, source = "Nethra", packageName = context.packageName,
             category = com.splinch.nethra.feature.feed.model.FeedCategory.PROJECTS,

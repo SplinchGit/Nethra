@@ -954,7 +954,7 @@ private fun ProviderSwitcher(
         }
     }
 
-    val currentProvider = ModelCatalog.providerById(providerConfig.providerId)
+    val currentProvider = ModelCatalog.providerById(providerConfig.providerId, providerConfig.modelId)
     val currentModelId = ModelCatalog.normalizeModelId(providerConfig.providerId, providerConfig.modelId)
     val currentModel = currentProvider?.models?.find { it.id == currentModelId }
 

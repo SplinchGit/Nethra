@@ -10,8 +10,10 @@
       .filter(group => group.options.length);
   }
   function selectionFor(providers, providerId, modelId) {
-    const provider = providers.find(item => item.id === providerId) || null;
+    let provider = providers.find(item => item.id === providerId) || null;
     if (!provider) return {provider:null, model:null};
+    const configured = provider.configuredModels?.find(item => item.id === modelId);
+    if (configured) provider = {...provider, models: [...provider.models, configured]};
     const model = provider.models.find(item => item.id === modelId)
       || provider.models.find(item => item.id === provider.defaultModel)
       || provider.models[0]

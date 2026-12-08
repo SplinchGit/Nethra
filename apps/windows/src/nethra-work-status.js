@@ -8,7 +8,7 @@ function verifiedDelivery(project,foreman){
      project.codeReviewVerdict!=='READY'||!project.tasks.every(task=>task.status==='COMPLETED')||
      !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(project.verifiedSha)||needsFreshProposalReview(project))return null;
   const pushed=foreman.continuityEvidence(project).lastPushedSha;
-  if(!pushed||!project.verifiedSha.startsWith(pushed))return null;
+  if(!pushed||!project.verifiedSha.toLowerCase().startsWith(pushed.toLowerCase()))return null;
   const task=project.tasks.at(-1);
   const attempt=task?.attempts?.findLast(a=>a.status==='COMPLETED'&&a.headSha===project.verifiedSha);
   if(!attempt?.tests?.length||attempt.tests.some(check=>check.exitCode!==0))return null;

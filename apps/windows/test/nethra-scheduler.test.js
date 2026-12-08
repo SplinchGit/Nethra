@@ -217,3 +217,148 @@ test('with no daily limit neither the claim, the inference allowance nor the lea
   assert.equal(ran,true);
   assert.notEqual(f.store.get(task.id).errors?.at(-1)?.message,'Inference time budget reached');
 });
+
+test('scheduled Codex work resumes once from verified evidence after a usage limit and restart', async t => {
+  const {NethraRunner} = require('../src/nethra-runner');
+  const {LocalAgentRuntime} = require('../src/local-agent-runtime');
+  const {SubscriptionRuntime} = require('../src/subscription-runtime');
+  const {DeviceCommandStore} = require('../src/device-commands');
+  const {queueRetryIncidentNotification} = require('../src/nethra-conversation-report');
+  const {createHash} = require('node:crypto');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nethra-limit-restart-'));
+  let clock = 1800000000000;
+  const now = () => clock;
+  const model = 'codex:default';
+  const notes = 'The owner recorded seven samples.';
+  const digest = createHash('sha256').update(notes).digest('hex');
+  const call = (name, args) => ({function: {name, arguments: args}});
+  const calls = [], unexpected = [];
+  const deny = () => { unexpected.push(clock); throw Error('Unexpected provider route'); };
+  function open() {
+    const store = new NethraStore(dir, {now});
+    const queue = new DeviceCommandStore(dir, {now});
+    const runtime = new LocalAgentRuntime({fetchImpl: deny});
+    runtime.subscriptionRuntime = new SubscriptionRuntime({
+      codexStatus: async () => ({ready:true, subscription:true}), billingConfirmed: id => id === 'codex',
+      claudeStatus: deny, claude: deny,
+      codex: async request => {
+        assert.equal(request.subscriptionOnly, true);
+        calls.push(clock);
+        const {messages} = JSON.parse(request.prompt);
+        let tools;
+        if (calls.length === 1) tools = [call('read_file', {path:'notes.txt'})];
+        else if (calls.length === 2) {
+          assert.equal(JSON.parse(messages.at(-1).content).sha256, digest);
+          throw Error('Codex subscription usage limit reached');
+        } else {
+          assert.equal(JSON.parse(messages[1].content).workingCheckpoint.fileReads[0].sha256, digest);
+          tools = [call('write_draft', {path:'report.md', content:notes}),
+            call('update_plan', {steps:['Write the report'], completedSteps:['Write the report']}),
+            call('finish_objective', {summary:'Report saved'})];
+        }
+        return {content:JSON.stringify({content:'', tool_calls:tools})};
+      }
+    });
+    const runner = new NethraRunner({store, runtime, now});
+    const report = task => queueRetryIncidentNotification(task, store, queue, {date:new Date(clock)});
+    const scheduler = new NethraScheduler({store, now, execute:(task, options) => runner.execute(task, options), onSettled:report});
+    return {store, queue, scheduler, report, close() { queue.close(); store.close(); }};
+  }
+  let host = open();
+  t.after(() => { host.close(); fs.rmSync(dir, {recursive:true, force:true}); });
+  host.store.setSettings({notificationDeviceId:'phone', quietHours:{enabled:false, start:'22:00', end:'07:00'}});
+  const task = host.store.create({goal:'Write a report', model});
+  fs.writeFileSync(path.join(task.workspace,'notes.txt'), notes);
+  await host.scheduler.tick();
+  const held = host.store.get(task.id);
+  assert.equal(held.wakeReason.kind, 'RETRY');
+  assert.match(held.summary, /usage limit/i);
+  assert.ok(held.nextWakeAt > clock);
+  assert.equal(held.contextCheckpoint.fileReads[0].sha256, digest);
+  assert.equal(host.queue.list().length, 1);
+  const notice = host.queue.list()[0].id;
+  host.close();
+  host = open();
+  const restored = host.store.get(task.id);
+  assert.deepEqual(restored.contextCheckpoint, held.contextCheckpoint);
+  assert.equal(restored.nextWakeAt, held.nextWakeAt);
+  assert.equal(host.report(restored).id, notice);
+  clock = held.nextWakeAt - 1;
+  await host.scheduler.tick();
+  assert.equal(calls.length, 2);
+  clock += 2;
+  await host.scheduler.tick();
+  await host.scheduler.tick();
+  assert.equal(fs.readFileSync(path.join(task.workspace, 'report.md'), 'utf8'), notes);
+  assert.equal(host.store.get(task.id).status, 'COMPLETED');
+  assert.equal(host.store.get(task.id).model, model);
+  assert.deepEqual(calls, [1800000000000, 1800000000000, held.nextWakeAt + 1]);
+  assert.deepEqual(host.queue.list().map(c => c.id), [notice]);
+  assert.deepEqual(unexpected, []);
+});
+
+test('unchanged continuation skips warming and chat; a new source revision runs the selected model', async t => {
+  const {NethraRunner} = require('../src/nethra-runner');
+  const {LocalAgentRuntime} = require('../src/local-agent-runtime');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'nethra-idle-source-'));
+  let clock = 1800000000000;
+  const now = () => clock;
+  let store = new NethraStore(directory, {now});
+  t.after(() => { store.close(); fs.rmSync(directory, {recursive:true, force:true}); });
+  const model = 'junction-qwen3-next:80b-q3km';
+  const task = store.create({goal:'Track the calendar', model, sources:['calendar']});
+  const revision = {taskId:task.id, source:'calendar', sourceId:'fixture', revision:'v1', kind:'SOURCE_CHANGED'};
+  store.observeAttention(revision);
+  const claim = store.claim('fixture', 60000);
+  const checkpoint = {activeHypothesis:'Check the next calendar revision'};
+  store.update(task.id, {contextCheckpoint:checkpoint}, 'CHECKPOINT', claim.token);
+  const wake = clock + 60000;
+  store.update(task.id, {status:'SLEEPING', nextWakeAt:wake}, 'EXECUTED', claim.token);
+  store.release(task.id, claim.token);
+  // The previous claim included v1; also record a settled cycle with no new input.
+  const settled = store.get(task.id);
+  store.update(task.id, {wakeReason:{kind:'CONTINUE', at:wake}, lastCycleProgressed:false,
+    lastInferenceFingerprint:inputFingerprint(settled, store)}, 'EXECUTED');
+  store.close();
+  store = new NethraStore(directory, {now});
+  const requests = [], warm = [];
+  let warming;
+  const runtime = new LocalAgentRuntime({fetchImpl:async (url, options) => {
+    const endpoint = new URL(url).pathname;
+    if (endpoint === '/api/ps' || endpoint === '/api/tags') {
+      requests.push([endpoint]);
+      return Response.json({models:endpoint === '/api/tags' ? [{name:model, size:1}] : []});
+    }
+    const body = JSON.parse(options.body);
+    requests.push([endpoint, body.model]);
+    assert.equal(body.model, model);
+    if (endpoint === '/api/generate') return Response.json({done:true});
+    if (endpoint === '/api/show') return Response.json({capabilities:['completion']});
+    assert.equal(endpoint, '/api/chat');
+    return Response.json({model, done:true, message:{role:'assistant', content:'', tool_calls:[
+      {function:{name:'schedule_wake', arguments:{at:clock+600000, reason:'Next calendar check'}}}
+    ]}});
+  }});
+  const runner = new NethraRunner({store, runtime, now});
+  const scheduler = new NethraScheduler({store, now, sourceStatus:() => ({status:'CONNECTED'}),
+    warmBefore:item => { warm.push(item.model); warming = runtime.prewarm(item.model); return warming; }, execute:(item, options) => runner.execute(item, options)});
+  assert.equal(store.observeAttention(revision).created, false);
+  await scheduler.tick(); // In the prewarm window.
+  clock = wake;
+  await scheduler.tick();
+  assert.deepEqual(warm, []);
+  assert.deepEqual(requests, []);
+  assert.equal(store.events(task.id).at(-1).kind, 'NO_NEW_EVIDENCE');
+  assert.equal(store.get(task.id).contextCheckpoint.activeHypothesis, checkpoint.activeHypothesis);
+
+  assert.equal(store.observeAttention({...revision, revision:'v2', dueAt:clock+60000}).created, true);
+  clock += 30000;
+  await scheduler.tick();
+  await warming;
+  clock += 30000;
+  await scheduler.tick();
+  assert.ok(requests.some(([endpoint]) => endpoint === '/api/generate'));
+  assert.deepEqual(warm, [model]);
+  assert.ok(requests.some(([endpoint]) => endpoint === '/api/chat'));
+  assert.equal(store.events(task.id).at(-1).kind, 'EXECUTED');
+});

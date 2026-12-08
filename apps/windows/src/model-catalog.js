@@ -1,7 +1,6 @@
 "use strict";
-const {legacyModel}=require("./brand-compatibility");
 
-const {NEXT_80B_MODEL,NEXT_80B_THINKING_MODEL,NEXT_80B_THINKING_Q4_MODEL,OFFICIAL_THINKING_Q4_SOURCE}=require('./nethra-models');
+const {NEXT_80B_MODEL,NEXT_80B_THINKING_MODEL,NEXT_80B_THINKING_Q4_MODEL,isNextThinkingModel,modelProfiles}=require('./nethra-models');
 
 const providers = [
   {id:"local",name:"Qwen on this PC",group:"Local",source:"Qwen · local",credentialId:null,tag:"This PC",detail:"Choose an Ollama model on your paired PC. Nethra tasks can use any installed supported model.",defaultModel:"qwen3:30b",models:[{id:"qwen3:30b",name:"Qwen3 30B",tier:"Local agent"},{id:NEXT_80B_THINKING_Q4_MODEL,name:"Qwen3-Next 80B Thinking · Q4_K_M",tier:"Local agent",thinking:true,detail:"Official Qwen weights on your paired PC. Requires substantial memory."}]},
@@ -16,22 +15,19 @@ const providers = [
 
 function estimate(providerId,modelId,inputTokens=0,outputTokens=0){const model=providers.find(p=>p.id===providerId)?.models.find(m=>m.id===modelId);const input=model?.input??1,output=model?.output??3;return inputTokens*input/1e6+outputTokens*output/1e6}
 function providerById(providerId){return providers.find(provider=>provider.id===providerId)}
-const retiredLocalSelections=new Set([
-  NEXT_80B_MODEL,NEXT_80B_THINKING_MODEL,
-  "hf.co/unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF:Q3_K_M",
-  "hf.co/unsloth/Qwen3-Next-80B-A3B-Thinking-GGUF:Q3_K_M"
-]);
+// Previously configured installations can use any of these exact Ollama tags.
+const localProvider=providerById("local");
+localProvider.configuredModels = [NEXT_80B_MODEL, NEXT_80B_THINKING_MODEL, ...modelProfiles.keys()].map(id => ({
+  id, name: id, tier: "Local agent", thinking: isNextThinkingModel(id)
+}));
 function normalizeModel(providerId,modelId){
   const provider=providerById(providerId);
   if(!provider||providerId==="custom")return String(modelId||"");
-  if(providerId==="local"){
-    modelId=legacyModel(modelId);
-    if(modelId===OFFICIAL_THINKING_Q4_SOURCE||retiredLocalSelections.has(modelId))return NEXT_80B_THINKING_Q4_MODEL;
-  }
+  if(providerId==="local" && isSupportedLocalModel(modelId)) return modelId;
   return provider.models.some(model=>model.id===modelId)?modelId:provider.defaultModel;
 }
 function credentialProviderId(providerId){return providerById(providerId)?.credentialId??null}
 // Saved tasks may still refer to legacy profiles. Keep them readable and runnable if their weights exist.
-function isSupportedLocalModel(model){return model===NEXT_80B_MODEL||model===NEXT_80B_THINKING_MODEL||providerById("local").models.some(item=>item.id===model)}
+function isSupportedLocalModel(model){return localProvider.models.some(item=>item.id===model)||localProvider.configuredModels.some(item=>item.id===model)}
 function normalizeLocalModel(model){return require("./subscription-models").isSubscriptionModel(model)?model:normalizeModel("local",model)}
 module.exports={providers,estimate,providerById,normalizeModel,credentialProviderId,normalizeLocalModel,isSupportedLocalModel};

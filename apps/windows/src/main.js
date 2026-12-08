@@ -79,7 +79,7 @@ function situationFor({ surface, conversationId = null, session = null }) {
     let digest = "";
     const now = Date.now(), lastSpoke = ownerLastSpokeAt(localData, { now, excludeWithinMs: 120_000 });
     if (lastSpoke !== null) { const facts = sinceLastSpoke({ store: nethraStore, since: lastSpoke, now }); if (facts.facts.length || now - lastSpoke >= 30 * 60_000) digest = digestText(facts, { now }); }
-    return situationContext({ surface, digest, objectives, linked, candidates, pendingApprovals, sources: { calendar: calendarSource?.status(), gmail: gmailSource?.status() }, presence: presence?.snapshot(), session: sanitizeSession(session), modelState: localAgent.modelState(), capabilities: localAgent.tools.definitions({ allowCodeDelegation: true }).map(tool => tool.function.name), schedulerRunning: Boolean(nethraScheduler?.timer) });
+    return situationContext({ surface, digest, objectives, linked, candidates, pendingApprovals, sources: { calendar: calendarSource?.status(), gmail: gmailSource?.status() }, presence: presence?.snapshot(), session: sanitizeSession(session), modelState: nethraApi?.modelState(), capabilities: localAgent.tools.definitions({ allowCodeDelegation: true }).map(tool => tool.function.name), schedulerRunning: Boolean(nethraScheduler?.timer) });
   } catch (error) { recordStartupIssue('situation context', error); return ''; }
 }
 /** Startup warming honours the owner's setting: desktop launches, every launch, or never. */
@@ -89,8 +89,10 @@ function warmForLaunch(reason) {
     if (mode === 'never' || (mode === 'desktop' && reason !== 'desktop_open')) return;
     setTimeout(() => {
       const liveId=nethraStore?.liveTaskId?.();
-      if(liveId&&nethraStore.get(liveId).model!=='qwen3:30b')return;
-      localAgent?.warmer.warm({ reason: `startup:${reason}`, priority: 'background' }).catch(() => {});
+      if(liveId)return;
+      const selected=nethraApi?.selectedLocalModel();
+      if(!selected)return;
+      localAgent?.prewarm(selected,{ reason: `startup:${reason}`, priority: 'background' }).catch(() => {});
     }, 2_000).unref?.();
   } catch (error) { recordStartupIssue('model warm-up', error); }
 }
@@ -300,7 +302,13 @@ async function createWindowImpl() {
   localAgent = new LocalAgentRuntime({ reviewReply: (content, request) => correctTaskClaims(content, taskForConversation(request.conversationId)), toolRegistry, retention: () => nethraStore.settings().idleRetention, profile: { load: () => JSON.parse(fs.readFileSync(modelProfile, 'utf8')), save: value => fs.writeFileSync(modelProfile, JSON.stringify(value)) } });
   require('./subscription-policy').setBillingGuard(provider=>wallet.vault.get('subscription-policy.bin',{})[provider]===true);
   localAgent.subscriptionRuntime=new (require('./subscription-runtime').SubscriptionRuntime)({billingConfirmed:provider=>wallet.vault.get('subscription-policy.bin',{})[provider]===true});
-  localAgent.warmer.onChange(state => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('nethra:model-state', state); });
+  const localCatalog = require('./model-catalog').providerById('local');
+  for(const {id} of [...localCatalog.models, ...localCatalog.configuredModels]){
+    localAgent.warmerFor(id).onChange(state=>{
+      if(mainWindow&&!mainWindow.isDestroyed()&&nethraApi?.modelState().model===state.model)
+        mainWindow.webContents.send('nethra:model-state',state);
+    });
+  }
   setTimeout(scheduleMemoryTrace, 120_000).unref?.();
   presence = new PresenceTracker({ lanClients: () => lanServer?.authenticatedClients?.() || 0, relayStatus: () => localBrainRelay ? { enabled: true, error: localBrainRelay.lastError || null } : null });
   appearanceStore = new AppearanceStore(path.join(app.getPath('userData'), 'appearance.json'));

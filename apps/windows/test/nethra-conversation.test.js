@@ -411,3 +411,66 @@ test('an interrupted continuation cannot replace its revision fence with a newer
   await assert.rejects(handleOwnerWorkInstruction(request),/revision conflict/);
   assert.equal(store.get(task.id).status,'PAUSED');assert.equal(store.get(task.id).ownerInputs.length,0);
 });
+
+test('replayed Android steering wakes a restored task once and cannot approve an overwrite', async t => {
+  const {NethraRunner} = require('../src/nethra-runner');
+  const {createHash} = require('node:crypto');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nethra-steering-'));
+  let clock = 1800000000000;
+  const now = () => clock;
+  let store = new NethraStore(dir, {now});
+  t.after(() => { store.close(); fs.rmSync(dir, {recursive:true, force:true}); });
+  const task = store.create({goal:'Review the notes', conversationId:'task-chat'});
+  const file = path.join(task.workspace, 'notes.txt'), original = 'Draft version one.';
+  fs.writeFileSync(file, original);
+  const hash = createHash('sha256').update(original).digest('hex');
+  const direction = 'Use the revised wording:\n“Seven samples” — keep the units.';
+  const requestId = 'android-turn-17';
+  const tool = (name, args) => ({message:{role:'assistant', tool_calls:[{function:{name, arguments:args}}]}});
+  function scheduler(chat) {
+    const runner = new NethraRunner({store, now, runtime:{withInference:fn => fn(), chat}});
+    return new NethraScheduler({store, now, execute:(item, options) => runner.execute(item, options)});
+  }
+  let initialCalls = 0;
+  await scheduler(async () => ++initialCalls === 1 ? tool('read_file', {path:'notes.txt'})
+    : tool('schedule_wake', {at:clock + 600000, reason:'Review later'})).tick();
+  const sleeping = store.get(task.id);
+  assert.equal(sleeping.status, 'SLEEPING');
+  assert.equal(sleeping.contextCheckpoint.fileReads[0].sha256, hash);
+  const steer = () => handleOwnerWorkInstruction({content:direction, conversationId:'task-chat', requestId,
+    source:'android', api:new NethraApi({store, runtime:{}}), store, ownerWork:assert.fail});
+  await steer();
+  const due = store.get(task.id).nextWakeAt;
+  assert.ok(clock < due && due < sleeping.nextWakeAt);
+  store.close();
+  store = new NethraStore(dir, {now});
+  clock = due - 1;
+  await steer();
+  const restored = store.get(task.id);
+  assert.equal(restored.nextWakeAt, due);
+  assert.deepEqual(restored.ownerInputs.map(input => input.text), [direction]);
+  let calls = 0;
+  const resumed = scheduler(async (_model, messages) => {
+    calls++;
+    const context = JSON.parse(messages[1].content);
+    assert.equal(context.latestOwnerInput.text, direction);
+    assert.deepEqual(context.workingCheckpoint, sleeping.contextCheckpoint);
+    return tool('write_draft', {path:'notes.txt', content:'Seven samples'});
+  });
+  await resumed.tick();
+  assert.equal(calls, 0);
+  clock = due;
+  await resumed.tick();
+  const [approval] = store.approvals(task.id);
+  assert.equal(approval.status, 'PENDING');
+  assert.deepEqual(approval.args, {path:file, content:'Seven samples'});
+  await steer();
+  clock = sleeping.nextWakeAt + 1;
+  await resumed.tick();
+  assert.equal(calls, 1);
+  assert.equal(store.get(task.id).status, 'WAITING_FOR_USER');
+  assert.equal(store.get(task.id).ownerInputs.length, 1);
+  assert.deepEqual(store.approvals(task.id).map(a => [a.id,a.status]), [[approval.id,'PENDING']]);
+  assert.deepEqual(store.actions(task.id), []);
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+});

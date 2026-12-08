@@ -11,6 +11,13 @@ assert.equal(switched.provider.id, "openrouter");
 assert.equal(switched.model.id, "nvidia/nemotron-3-ultra-550b-a55b:free");
 assert.equal(switched.provider.source, "NVIDIA via OpenRouter");
 
+const savedTag = "junction-qwen3-next-thinking:80b-q3km";
+const restored = selectionFor(providers, "local", savedTag);
+assert.equal(restored.model.id, savedTag);
+assert.equal(restored.model.thinking, true);
+assert.deepEqual(restored.provider.models.map(item => item.id), ["qwen3:30b", "nethra-qwen3-next-thinking:80b-q4km", savedTag]);
+assert.deepEqual(selectionFor(providers, "local", "").provider.models.map(item => item.id), ["qwen3:30b", "nethra-qwen3-next-thinking:80b-q4km"]);
+
 const selected = selectionFor(providers, "openai", "gpt-5.6-sol");
 assert.equal(selected.model.id, "gpt-5.6-sol");
 assert.equal(selectionFor(providers, "", "").provider, null);

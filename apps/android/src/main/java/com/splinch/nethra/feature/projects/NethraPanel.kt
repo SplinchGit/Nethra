@@ -49,7 +49,8 @@ fun NethraPanel(modifier: Modifier = Modifier, initialGoal: String? = null, init
     var checkIn by rememberSaveable { mutableStateOf("WEEKLY") }
     var watchCalendar by rememberSaveable { mutableStateOf(false) }
     var watchGmail by rememberSaveable { mutableStateOf(false) }
-    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var reviewId by rememberSaveable(initialTaskId, initialApprovalId) { mutableStateOf(initialApprovalId) }
+    var selectedId by rememberSaveable(initialTaskId) { mutableStateOf(initialTaskId) }
     var quickEditId by rememberSaveable { mutableStateOf<String?>(null) }
     var quickDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
     val taskScroll = rememberScrollState()
@@ -80,7 +81,6 @@ fun NethraPanel(modifier: Modifier = Modifier, initialGoal: String? = null, init
             onInitialGoalConsumed()
         }
     }
-    LaunchedEffect(initialTaskId) { if (initialTaskId != null) selectedId = initialTaskId }
     LaunchedEffect(selectedId) { taskScroll.scrollTo(0) }
     LaunchedEffect(Unit) {
         ObjectiveStatusMonitor.restore(context)
@@ -93,7 +93,7 @@ fun NethraPanel(modifier: Modifier = Modifier, initialGoal: String? = null, init
         val ticket = detailGate.begin()
         val snapshotTicket = ObjectiveStatusMonitor.beginRefresh()
         try {
-            val approvalId = initialApprovalId?.takeIf { id == initialTaskId }
+            val approvalId = reviewId?.takeIf { id == initialTaskId }
             val response = request("nethra.get", if (approvalId == null) mapOf("id" to id) else mapOf("id" to id, "approvalId" to approvalId))
             if (selectedId == id && detailGate.accepts(ticket) && ObjectiveStatusMonitor.accepts(snapshotTicket)) {
                 detail = response
@@ -120,7 +120,7 @@ fun NethraPanel(modifier: Modifier = Modifier, initialGoal: String? = null, init
         objectives = rows
         settings = response["settings"] as? Map<*, *> ?: emptyMap<String, Any?>()
         if (status) {
-            hostStatus = request("nethra.status")
+            hostStatus = request("nethra.status", mapOf("warm" to false))
             reunion = request("nethra.reunion", mapOf("since" to System.currentTimeMillis() - 86_400_000L))
         }
         connected = true
@@ -202,6 +202,7 @@ fun NethraPanel(modifier: Modifier = Modifier, initialGoal: String? = null, init
         }
     }
     LaunchedEffect(Unit) {
+        if (requestTask != null) return@LaunchedEffect
         // Signed PC device commands; failures stay silent here and retry next minute.
         while (true) {
             try { deviceSync.runOnce() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) {}
@@ -230,7 +231,7 @@ fun NethraPanel(modifier: Modifier = Modifier, initialGoal: String? = null, init
             val headerTask = (detail?.get("task") as? Map<*, *>)?.takeIf { it["id"]?.toString() == selectedId }
                 ?: objectives.firstOrNull { it["id"]?.toString() == selectedId }
             TaskDetailHeader(headerTask, connected, busy,
-                onBack = { detailGate.invalidate(); selectedId = null; detail = null },
+                onBack = { detailGate.invalidate(); selectedId = null; detail = null; reviewId = null },
                 onChat = { selectedId?.let { openTaskChat(it) } },
                 onControl = { headerTask?.let { perform("nethra.control", mapOf("id" to selectedId, "revision" to it["revision"], "action" to if (it["status"] == "PAUSED") "resume" else "pause")) } },
                 onEdit = { quickEditId = selectedId; scope.launch { taskScroll.scrollTo(0) } },
@@ -530,9 +531,11 @@ fun NethraPanel(modifier: Modifier = Modifier, initialGoal: String? = null, init
                     if (task["status"] == "SLEEPING") TextButton(enabled = !busy && connected, onClick = { perform("nethra.control", mapOf("id" to id, "revision" to revision, "action" to "wake")) }) { Text("Check now") }
                     TextButton(enabled = !busy && connected, onClick = { confirm = "stop" }) { Text("Stop task") }
                 }
-                val approvals = maps(detail?.get("approvals"))
+                val target = reviewId?.takeIf { id == initialTaskId }
+                val approvals = reviewApprovals(target, maps(detail?.get("approvals")), detail?.get("approvalUnavailable") == true)
+                val unavailable = target != null && approvals.isEmpty()
                 val moreApprovals = (detail?.get("moreApprovals") as? Number)?.toInt() ?: 0
-                if (moreApprovals > 0) Text("$moreApprovals more approval request(s) will appear after this one is decided.")
+                if (target == null && moreApprovals > 0) Text("$moreApprovals more approval request(s) will appear after this one is decided.")
                 approvals.forEach { approval ->
                     Text("Approval · ${approval["tool"] ?: approval["action"] ?: "Action"} · ${approval["status"]}", style = MaterialTheme.typography.titleSmall)
                     SelectionContainer { Text(readable(approval["args"] ?: approval["payload"] ?: approval)) }
@@ -542,8 +545,8 @@ fun NethraPanel(modifier: Modifier = Modifier, initialGoal: String? = null, init
                         OutlinedButton(enabled = !busy && connected, onClick = { perform("nethra.approve", mapOf("id" to approval["id"], "approved" to false)) }) { Text("Reject") }
                     }
                 }
-                if (detail?.get("approvalUnavailable") == true) Text("This approval is no longer pending. Reopen the task from Tasks to see its current requests.")
-                if (detail?.get("approvalUnavailable") != true && task["status"] == "WAITING_FOR_USER" && approvals.none { it["status"] == "PENDING" }) {
+                if (unavailable) Text("This approval is no longer pending. Reopen the task from Tasks to see its current requests.")
+                if (!unavailable && task["status"] == "WAITING_FOR_USER" && approvals.none { it["status"] == "PENDING" }) {
                     OutlinedTextField(answer, { if (it.length <= 10_000) answer = it }, label = { Text("Your answer") }, modifier = Modifier.fillMaxWidth(), enabled = !busy)
                     Button(enabled = !busy && answer.isNotBlank() && connected, onClick = { perform("nethra.answer", mapOf("id" to id, "answer" to answer.trim(), "revision" to revision)) }) { Text("Send answer") }
                 }

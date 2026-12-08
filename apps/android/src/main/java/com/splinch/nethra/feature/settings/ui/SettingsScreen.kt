@@ -227,7 +227,7 @@ fun SettingsScreen(
         }
 
         item {
-            val currentProvider = remember(providerIdInput) { ModelCatalog.providerById(providerIdInput) }
+            val currentProvider = remember(providerIdInput, providerModelIdInput) { ModelCatalog.providerById(providerIdInput, providerModelIdInput) }
             val currentModel = remember(providerIdInput, providerModelIdInput) {
                 currentProvider?.models?.find { it.id == providerModelIdInput }
                     ?: currentProvider?.models?.find { it.id == currentProvider.defaultModelId }

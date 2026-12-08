@@ -72,7 +72,7 @@ function correctTaskClaims(content, task) {
   return content;
 }
 
-function parseNethraChat(content) {
+function parseNethraChat(content,selectedLocalModel=null) {
   const message = String(content || "").trim();
   if (/^(?:cool[,!\.\s]*)?(?:wanna|want to|can we|can you|could you|shall we)\s+continue\s+(?:with\s+)?(?:it|that task|the task)\??[.!]?$/i.test(message)) return { action: "reference", command: "continue", topic: "" };
   if (/^(?:can|could)\s+(?:you|we)\s+(?:see|look at)\s+what\s+(?:it|that task|the task)\s+was doing\??[.!]?$/i.test(message)
@@ -94,7 +94,20 @@ function parseNethraChat(content) {
     objective = `${verb} ${objective}`.trim();
   }
   const selected=/\b(?:use|using|with|on)\s+(?:the\s+)?(80|30)\s?b(?:\s+(thinking|instruct))?(?:\s+(q4(?:_k_m)?))?\b/i.exec(objective);
-  return objective ? { action: "create", goal: objective, mode:isOngoingRequest(message)||/\btrack\b/i.test(goal[0])?'ONGOING':'FINITE',...(selected?{model:selected[1]==='80'?(selected[3]&&selected[2]?.toLowerCase()!=='instruct'?'nethra-qwen3-next-thinking:80b-q4km':selected[2]?.toLowerCase()==='thinking'?'nethra-qwen3-next-thinking:80b-q3km':'nethra-qwen3-next:80b-q3km'):'qwen3:30b'}:{}) } : { action: "help" };
+  if(!objective)return {action:'help'};
+  let model;
+  if(selected){
+    const {DEFAULT_MODEL,NEXT_80B_MODEL,NEXT_80B_THINKING_MODEL,NEXT_80B_THINKING_Q4_MODEL,profileTag}=require('./nethra-models');
+    if(selected[1]==='30')model=DEFAULT_MODEL;
+    else {
+      const variant=selected[2]?.toLowerCase();
+      const requested=variant==='instruct'?NEXT_80B_MODEL:selected[3]?NEXT_80B_THINKING_Q4_MODEL:variant==='thinking'?NEXT_80B_THINKING_MODEL:null;
+      const current=profileTag(selectedLocalModel);
+      model=[NEXT_80B_MODEL,NEXT_80B_THINKING_MODEL,NEXT_80B_THINKING_Q4_MODEL].includes(current)&&(!requested||requested===current)
+        ?selectedLocalModel:requested||NEXT_80B_THINKING_Q4_MODEL;
+    }
+  }
+  return {action:'create',goal:objective,mode:isOngoingRequest(message)||/\btrack\b/i.test(goal[0])?'ONGOING':'FINITE',...(model?{model}:{})};
 }
 
 const FINISHED = new Set(["COMPLETED", "CANCELLED", "FAILED"]);
@@ -202,7 +215,7 @@ async function handleReference({ api, instruction, conversationId, requestId, so
 }
 
 async function handleNethraChat({ api, content, conversationId = null, requestId = crypto.randomUUID(), source = "desktop", selectedLocalModel = null }) {
-  let instruction = parseNethraChat(content);
+  let instruction = parseNethraChat(content,selectedLocalModel);
   if (!instruction && conversationId) {
     const bare = parseTaskChatControl(content);
     if (bare) {

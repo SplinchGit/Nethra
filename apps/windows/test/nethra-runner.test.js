@@ -37,6 +37,46 @@ test('tools constrain real files, reject secrets and traversal, and write drafts
   assert.equal(fs.readFileSync(result.path,'utf8'),'report');
 });
 
+test('switching a persisted objective model retains read evidence and requires approval to overwrite the source', async t => {
+  const {NethraStore}=require('../src/nethra-store');
+  const {createHash}=require('node:crypto');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nethra-model-handoff-'));
+  let store=new NethraStore(dir);
+  t.after(()=>{store.close();fs.rmSync(dir,{recursive:true,force:true});});
+  const first='qwen3:30b',second='junction-qwen3-next:80b-q3km';
+  const {id,workspace}=store.create({goal:'Review the owner notes',model:first});
+  const file=path.join(workspace,'notes.txt'),original='Owner notes: the count is seven.';
+  fs.writeFileSync(file,original);
+  const hash=createHash('sha256').update(original).digest('hex');
+  const reply=(model,name,args)=>({model,message:{role:'assistant',tool_calls:[{function:{name,arguments:args}}]}});
+  let calls=0;
+  const reader={withInference:fn=>fn(),chat:async(model,messages)=>{
+    assert.equal(model,first);
+    if(++calls===1)return reply(model,'read_file',{path:'notes.txt'});
+    assert.equal(JSON.parse(messages.at(-1).content).sha256,hash);
+    return reply(model,'schedule_wake',{at:Date.now()+600000,reason:'Review the count'});
+  }};
+  await new NethraRunner({store,runtime:reader}).execute(store.get(id));
+  const saved=store.get(id);
+  assert.equal(saved.contextCheckpoint.fileReads[0].sha256,hash);
+  store.configure(id,{model:second},saved.revision,'switch-model');
+  store.close();store=new NethraStore(dir);
+  assert.deepEqual(store.get(id).contextCheckpoint,saved.contextCheckpoint);
+  const reviewer={withInference:fn=>fn(),chat:async(model,messages)=>{
+    assert.equal(model,second);
+    assert.equal(JSON.parse(messages[1].content).workingCheckpoint.fileReads[0].sha256,hash);
+    return reply(model,'write_draft',{path:'notes.txt',content:'Replacement'});
+  }};
+  await new NethraRunner({store,runtime:reviewer}).execute(store.get(id));
+  assert.equal(store.get(id).status,'WAITING_FOR_USER');
+  const approvals=store.approvals(id);
+  assert.equal(approvals.length,1);
+  assert.equal(approvals[0].status,'PENDING');
+  assert.deepEqual(approvals[0].args,{path:file,content:'Replacement'});
+  assert.equal(fs.readFileSync(file,'utf8'),original);
+  assert.deepEqual(store.actions(id),[]);
+});
+
 test('a long source remains readable through structured pages after restart and model handoff',async t=>{
   const {NethraStore}=require('../src/nethra-store');
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'nethra-paged-source-'));
@@ -673,3 +713,36 @@ test('a large read no longer wipes the wake: earlier calls stay visible and an i
   assert.ok(seen[2].some(m=>m.role==='assistant'&&m.tool_calls?.[0]?.function?.name==='read_file'),'the earlier call is still in the conversation');
   assert.match(seen[2].at(-1).content,/already called read_file/);
 });
+
+for (const source of ['provider reply','Ollama stream']) {
+  test(`scheduled wake rejects a different model in the ${source} before using its tool call`,async t=>{
+    const {NethraStore}=require('../src/nethra-store');
+    const {NethraScheduler}=require('../src/nethra-scheduler');
+    const {LocalAgentRuntime}=require('../src/local-agent-runtime');
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nethra-wake-model-'));
+    let store=new NethraStore(dir);
+    t.after(()=>{store.close();fs.rmSync(dir,{recursive:true,force:true});});
+    const model='junction-qwen3-next-thinking:80b-q4km';
+    const {id}=store.create({goal:'Verify the sample count',model});
+    const saved={plan:['Read sample','Verify count'],completedSteps:['Read sample'],pendingSteps:['Verify count'],contextCheckpoint:{activeHypothesis:'Three samples'}};
+    store.update(id,saved);
+    const reply={model:'qwen3:30b',message:{role:'assistant',tool_calls:[{function:{name:'write_draft',arguments:{path:'unexpected.txt',content:'Unverified count'}}}]}};
+    const runtime=source==='provider reply'?{withInference:fn=>fn(),chat:async()=>reply}:new LocalAgentRuntime({fetchImpl:async(url,options)=>{
+      if(url.endsWith('/api/ps'))return Response.json({models:[]});
+      assert.ok(url.endsWith('/api/chat'));
+      assert.equal(JSON.parse(options.body).model,model);
+      // The final frame alone would hide the mismatched tool-call frame.
+      return new Response([reply,{model,done:true,message:{role:'assistant',content:''}}].map(frame=>JSON.stringify(frame)).join('\n')+'\n');
+    }});
+    const runner=new NethraRunner({store,runtime});
+    const execute=t.mock.method(runner.tools,'execute');
+    await new NethraScheduler({store,execute:(...args)=>runner.execute(...args)}).tick();
+    assert.equal(execute.mock.callCount(),0);
+    store.close();store=new NethraStore(dir);
+    const task=store.get(id);
+    assert.equal(task.wakeReason.kind,'RETRY');
+    assert.match(task.errors.at(-1).message,/model identity/i);
+    for(const [key,value] of Object.entries(saved))assert.deepEqual(task[key],value);
+    assert.equal(store.actions(id).length,0);
+  });
+}

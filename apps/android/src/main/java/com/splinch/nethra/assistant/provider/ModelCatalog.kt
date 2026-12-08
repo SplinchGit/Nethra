@@ -1,13 +1,5 @@
 package com.splinch.nethra.assistant.provider
 
-import com.splinch.nethra.assistant.context.*
-import com.splinch.nethra.assistant.conversation.*
-import com.splinch.nethra.assistant.planning.*
-import com.splinch.nethra.assistant.provider.*
-import com.splinch.nethra.assistant.runtime.*
-import com.splinch.nethra.assistant.tools.*
-import com.splinch.nethra.assistant.trust.*
-
 /**
  * Single source of truth for every provider and model Nethra knows about —
  * display metadata (wizard/Settings pickers), routing (base URL), and cost
@@ -58,6 +50,14 @@ data class ProviderRoute(
 )
 
 object ModelCatalog {
+    private val configuredLocalTags = setOf(
+        "nethra-qwen3-next:80b-q3km", "nethra-qwen3-next-thinking:80b-q3km",
+        "junction-qwen3-next:80b-q3km", "junction-qwen3-next-thinking:80b-q3km", "junction-qwen3-next-thinking:80b-q4km",
+        "hf.co/unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF:Q3_K_M",
+        "hf.co/unsloth/Qwen3-Next-80B-A3B-Thinking-GGUF:Q3_K_M",
+        "hf.co/Qwen/Qwen3-Next-80B-A3B-Thinking-GGUF:Q4_K_M"
+    )
+
     val providers: List<ProviderDefinition> = listOf(
         ProviderDefinition(id="codex", displayName="GPT on your PC", platformGroup="Subscriptions", sourceLabel="ChatGPT subscription", credentialProviderId=null, recommendationTag="Subscription only", recommendationDetail="Signed-in Codex on your paired PC. No paid fallback.", apiKeyUrl=null, baseUrl="", requiresApiKey=false, models=listOf(ModelEntry("codex:default","GPT · Codex default","Subscription","Nethra tools through your paired PC",0.0,0.0)), defaultModelId="codex:default"),
         ProviderDefinition(id="claude", displayName="Claude on your PC", platformGroup="Subscriptions", sourceLabel="Claude subscription", credentialProviderId=null, recommendationTag="Subscription only", recommendationDetail="Signed-in Claude Code on your paired PC. No paid fallback.", apiKeyUrl=null, baseUrl="", requiresApiKey=false, models=listOf(ModelEntry("claude:sonnet","Claude Sonnet","Subscription","Nethra tools through your paired PC",0.0,0.0),ModelEntry("claude:opus","Claude Opus","Subscription","Nethra tools through your paired PC",0.0,0.0)), defaultModelId="claude:sonnet"),
@@ -165,29 +165,27 @@ object ModelCatalog {
     val primaryProviders: List<ProviderDefinition>
         get() = providers.filter { it.id in setOf("local", "codex", "claude", "nvidia", "openrouter") }
 
-    fun providerById(id: String): ProviderDefinition? = providers.find { it.id == id }
+    fun providerById(id: String, activeModel: String? = null): ProviderDefinition? {
+        val provider = providers.find { it.id == id } ?: return null
+        if (id != "local" || activeModel == null || activeModel !in configuredLocalTags) return provider
+        val entry = ModelEntry(activeModel, activeModel, "Local agent", "Exact Ollama tag on your paired PC.", 0.0, 0.0)
+        return provider.copy(models = provider.models + entry)
+    }
 
     fun modelById(providerId: String, modelId: String): ModelEntry? =
-        providerById(providerId)?.models?.find { it.id == modelId }
+        providerById(providerId, modelId)?.models?.find { it.id == modelId }
 
     fun normalizeModelId(providerId: String, modelId: String): String {
         if (providerId == "local" && (modelId.startsWith("codex:") || modelId in listOf("claude:sonnet","claude:opus"))) return modelId
-        if (providerId == "local" && modelId.startsWith("junction-qwen")) return normalizeModelId(providerId, modelId.replaceFirst("junction-qwen", "nethra-qwen"))
-        val provider = providerById(providerId) ?: return modelId
+        val provider = providerById(providerId, modelId) ?: return modelId
         if (providerId == "custom") return modelId
-        if (providerId == "local" && modelId in listOf(
-                "nethra-qwen3-next:80b-q3km", "nethra-qwen3-next-thinking:80b-q3km",
-                "hf.co/unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF:Q3_K_M",
-                "hf.co/unsloth/Qwen3-Next-80B-A3B-Thinking-GGUF:Q3_K_M",
-                "hf.co/Qwen/Qwen3-Next-80B-A3B-Thinking-GGUF:Q4_K_M"
-            )) return "nethra-qwen3-next-thinking:80b-q4km"
         return provider.models.find { it.id == modelId }?.id ?: provider.defaultModelId
     }
 
     fun normalizeFrontierModelId(providerId: String, selectedModelId: String, frontierModelId: String): String {
         val selected = normalizeModelId(providerId, selectedModelId)
         if (providerId == "custom") return frontierModelId.ifBlank { selected }
-        return providerById(providerId)?.models?.find { it.id == frontierModelId }?.id ?: selected
+        return providerById(providerId, frontierModelId)?.models?.find { it.id == frontierModelId }?.id ?: selected
     }
 
     fun routeFor(providerId: String, modelId: String): ProviderRoute? {

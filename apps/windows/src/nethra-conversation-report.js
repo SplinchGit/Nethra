@@ -84,7 +84,7 @@ function postOutcome(task,store,localData,{settings=null,date=new Date()}={}){
   // outcome stay single, but the same question asked again later is a new message. Hashing only
   // status and text silently suppressed a repeat question forever (live, 25 October).
   let episode=task.revision;
-  try{episode=(store.recentTaskEvents?.(task.id,100)||[]).find(event=>event.detail?.status===task.status)?.seq??episode;}catch{}
+  try{episode=store.latestStatusEvent?.(task.id,task.status)?.seq??episode;}catch{}
   const digest=createHash('sha256').update(`${task.status}\n${task.summary||''}\n${episode}`).digest('hex').slice(0,16);
   const messageId=`nethra-outcome-${task.id}-${digest}`.replace(/[^A-Za-z0-9_-]/g,'_').slice(0,160);
   return localData.addMessageOnce(conversationId,messageId,'assistant',outcomeText(task,store),'NETHRA').created;
@@ -206,7 +206,7 @@ function queueOutcomeNotification(task,store,queue,{date=new Date()}={}){
   if(!queue||!settings.notificationDeviceId||policy.quiet||!policy.outcomes||store.deletion?.(task.id))return null;
   const current=store.get(task.id);
   if(!REPORTABLE.has(current.status)||!projectAllowsNotification(settings,current))return null;
-  const event=(store.recentTaskEvents(current.id,100)||[]).find(e=>e.detail?.status===current.status);
+  const event=store.latestStatusEvent(current.id,current.status);
   if(!event||event.at<settings.notificationDeviceSince)return null;
   const eventId=`nethra-notification-${current.id}-${event.seq}`;
   const question=invitationQuestion(current,store,settings);
@@ -349,7 +349,7 @@ function notificationDeliveryPolicy(command,store,{date=new Date(),projects=()=>
     if(!batch||eventId!==`nethra-milestone-${task.id}-${batch.seq}`)return 'cancel';
     return policy.quiet||batch.readyAt>store.now()?'hold':'deliver';
   }
-  const event=store.recentTaskEvents(task.id,100).find(e=>e.detail?.status===task.status);
+  const event=store.latestStatusEvent(task.id,task.status);
   if(!REPORTABLE.has(task.status)||!event||event.at<settings.notificationDeviceSince||eventId!==`nethra-notification-${task.id}-${event.seq}`)return 'cancel';
   if(command.args.reply&&(task.status!=='WAITING_FOR_USER'||waitingFor(task,store).kind!=='input'))return 'cancel';
   if(command.args.approvalId&&!store.approvals(task.id).some(item=>item.id===command.args.approvalId&&item.status==='PENDING'&&item.expiresAt>store.now()))return 'cancel';

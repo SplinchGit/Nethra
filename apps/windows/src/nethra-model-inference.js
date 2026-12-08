@@ -1,6 +1,6 @@
 'use strict';
 const {createHash}=require('node:crypto');
-const {DEFAULT_MODEL,NEXT_80B_MODEL,NEXT_80B_THINKING_MODEL,NEXT_80B_THINKING_Q4_MODEL,isNextThinkingModel,profileFor}=require('./nethra-models');
+const {DEFAULT_MODEL,profileTag, NEXT_80B_MODEL,NEXT_80B_THINKING_MODEL,NEXT_80B_THINKING_Q4_MODEL,isNextThinkingModel,profileFor}=require('./nethra-models');
 const {CONTEXT_TOKENS}=require('./model-context');
 const SAMPLES_PER_CALL=3,MAX_SAMPLES=50,MAX_TOKENS=4096;
 const round=n=>Math.round(n*1000)/1000;
@@ -31,7 +31,7 @@ function inputFor(args,task){
   // Thinking-only samples need room for reasoning plus the measured response.
   const maxTokens=args.maxTokens??(isNextThinkingModel(model)?2048:128);
   if(!Number.isSafeInteger(samples)||samples<1||samples>MAX_SAMPLES)throw Error('Choose 1–50 identical samples');
-  const outputLimit=model===NEXT_80B_THINKING_Q4_MODEL?profileFor(model).outputTokens:MAX_TOKENS;
+  const outputLimit=profileTag(model)===NEXT_80B_THINKING_Q4_MODEL?profileFor(model).outputTokens:MAX_TOKENS;
   if(!Number.isSafeInteger(maxTokens)||maxTokens<16||maxTokens>outputLimit)throw Error(`Choose a model output limit of 16–${outputLimit} tokens`);
   return {model,request:{prompt:args.prompt,system:args.system??'You are a helpful assistant.',samples,maxTokens,label:args.label||''}};
 }

@@ -7,13 +7,15 @@ const { providers } = require("../src/model-catalog");
 
 test("official Q4 Thinking is selectable and uses its own context budget", async () => {
   const { normalizeLocalModel } = require("../src/model-catalog");
-  const model = "nethra-qwen3-next-thinking:80b-q4km";
-  assert.equal(normalizeLocalModel("hf.co/Qwen/Qwen3-Next-80B-A3B-Thinking-GGUF:Q4_K_M"), model);
+  const installed = "hf.co/Qwen/Qwen3-Next-80B-A3B-Thinking-GGUF:Q4_K_M";
+  const model = normalizeLocalModel(installed);
+  assert.equal(model, installed);
   assert.equal(profileFor(model).thinking, true);
   let payload;
   const runtime = new LocalAgentRuntime({ fetchImpl: async (_url, request) => {
     payload = JSON.parse(request.body);
-    return { ok: true, json: async () => ({ message: { content: "391" } }) };
+    assert.equal(payload.model, installed, "fixture has only the official 80B weights");
+    return { ok: true, json: async () => ({ model: installed, message: { content: "391" } }) };
   } });
   await runtime.chatOnceInner(model, [{role:"user",content:"17 times 23"}], [], null, null, null, {thinking:false});
   assert.equal(payload.model, model);

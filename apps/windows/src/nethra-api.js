@@ -5,7 +5,7 @@ const {sinceLastSpoke,ownerLastSpokeAt}=require('./nethra-digest');
 const {progressView}=require('./nethra-progress');
 const {performanceReport}=require('./nethra-performance');
 const {isSupportedLocalModel}=require('./model-catalog');
-const {NEXT_80B_THINKING_Q4_MODEL}=require('./nethra-models');
+const {profileTag, NEXT_80B_THINKING_Q4_MODEL}=require('./nethra-models');
 const {taskContract}=require('./nethra-task-contract');
 const {projectDocumentStatus}=require('./nethra-project-documents');
 const {codeWorkSummary}=require('./nethra-work-status');
@@ -29,8 +29,12 @@ class NethraApi {
     }
   }
   /** Model residency for clients: connecting vs. cold vs. loading vs. ready is shown, not guessed. */
-  modelState(model='qwen3:30b'){
-    const state=this.runtime.modelState?.(model)||{state:'unknown'};
+  selectedLocalModel(){
+    const provider=this.localData?.provider?.();
+    return provider?.id==='local'&&isSupportedLocalModel(provider.model)?provider.model:null;
+  }
+  modelState(model=this.activeModel()||this.selectedLocalModel()||'qwen3:30b'){
+    const state=(isSupportedLocalModel(model)?this.runtime.modelState?.(model):null)||{state:'unknown'};
     return {state:state.state,model:state.model||model,resident:Boolean(state.resident),warming:Boolean(state.warming),keepAlive:state.keepAlive||null,expiresAt:state.expiresAt||null,checkedAt:state.checkedAt||null,lastWarm:state.lastWarm||null,lastError:state.lastError||null,reason:state.reason||null};
   }
   activeModel(){
@@ -162,7 +166,7 @@ class NethraApi {
       if(source!=='desktop'&&(payload.readRoots?.length||payload.workspace))throw new Error('Approve local read folders on Windows');
       if('continuous' in payload&&typeof payload.continuous!=='boolean')throw new Error('Invalid continuous preference');
       if(source!=='desktop'&&payload.allowCodeWork===true)throw new Error('Enable Codex development work on Windows');
-      let task=s.create({...(parentTaskId?{parentTaskId}:{}),...(projectId?{projectId}:{}),goal:payload.goal,successCriteria:payload.successCriteria||payload.goal,persistent:payload.persistent!==false,conversationId:payload.conversationId||null,readRoots:source==='desktop'?(payload.readRoots||[]):[],thinking:true,autonomy:payload.autonomy||'BALANCED',priority:payload.priority??3,checkIn:payload.checkIn||'WEEKLY',sources:payload.sources||[],mode:payload.mode||'FINITE',model:payload.model||NEXT_80B_THINKING_Q4_MODEL,continuous:payload.continuous===true,allowCodeWork:payload.allowCodeWork===true,requestId});
+      let task=s.create({...(parentTaskId?{parentTaskId}:{}),...(projectId?{projectId}:{}),goal:payload.goal,successCriteria:payload.successCriteria||payload.goal,persistent:payload.persistent!==false,conversationId:payload.conversationId||null,readRoots:source==='desktop'?(payload.readRoots||[]):[],thinking:true,autonomy:payload.autonomy||'BALANCED',priority:payload.priority??3,checkIn:payload.checkIn||'WEEKLY',sources:payload.sources||[],mode:payload.mode||'FINITE',model:payload.model||this.selectedLocalModel()||NEXT_80B_THINKING_Q4_MODEL,continuous:payload.continuous===true,allowCodeWork:payload.allowCodeWork===true,requestId});
       // Every objective gets a chat: progress, questions and outcomes go there, and the
       // owner's replies there reach the objective.
       if(!task.conversationId&&this.localData){
@@ -242,13 +246,13 @@ class NethraApi {
       // clients poll status (or pass wait:true) rather than holding a request open for a minute.
       const reason=typeof payload.reason==='string'&&/^[a-z_]{1,40}$/.test(payload.reason)?payload.reason:'client';
       if('wait' in payload&&typeof payload.wait!=='boolean')throw new Error('Invalid wait flag');
-      const model=payload.model||'qwen3:30b';
-      if(typeof model!=='string'||!isSupportedLocalModel(model))throw new Error('Unsupported local model');
       const activeModel=this.activeModel();
+      const model=payload.model||(isSupportedLocalModel(activeModel)?activeModel:null)||this.selectedLocalModel()||'qwen3:30b';
+      if(typeof model!=='string'||!isSupportedLocalModel(model))throw new Error('Unsupported local model');
       if(activeModel&&activeModel!==model)return {model:{...this.modelState(model),state:'deferred',warming:false,reason:`An objective is running on ${activeModel}; ${model} warm-up will wait until that model pass ends.`}};
       const priority=['chat_open','new_chat','chat_return','voice','manual'].includes(reason)?'interactive':'background';
       const options={reason:`${source}:${reason}`,priority,force:reason==='manual'&&source==='desktop'};
-      if(model===NEXT_80B_THINKING_Q4_MODEL&&!options.force)return {model:{...this.modelState(model),state:'deferred',warming:false,reason:'Thinking Q4 loads when you send a message or run a task.'}};
+      if(profileTag(model)===NEXT_80B_THINKING_Q4_MODEL&&!options.force)return {model:{...this.modelState(model),state:'deferred',warming:false,reason:'Thinking Q4 loads when you send a message or run a task.'}};
       const warmer=this.runtime.warmerFor?.(model)||(model==='qwen3:30b'?this.runtime.warmer:null);
       const warming=warmer?.warm?warmer.warm(options):Promise.resolve(this.runtime.prewarm?.(model,options));
       if(payload.wait===true)await warming;else warming?.catch?.(()=>{});
@@ -327,9 +331,13 @@ class NethraApi {
     // A status check from an opening client loads the model while the owner types. Newer
     // clients send warm:false for diagnostics (phone STATUS checks) and call nethra.warm.
     const runningModel=this.activeModel();
-    if(payload.warm!==false&&(!runningModel||runningModel==='qwen3:30b'))this.runtime.prewarm?.('qwen3:30b',{reason:`${source}:status`,priority:'background'});
-    let model={known:false,thinking:false};try{model=await this.runtime.modelCapabilities('qwen3:30b',AbortSignal.timeout(3000));}catch{}
-    return {deletionCleanup:s.pendingDeletions?.().map(({id,cleanup})=>({id,cleanup}))||[],agent:'Nethra',model:'qwen3:30b',modelState:this.modelState(),presence:this.presence?.()||null,capabilities:model,thinkingRequired:true,settings:{...s.settings(),thinking:true},host:'Windows',schedulerRunning:Boolean(this.scheduler?.timer),activeObjectives:s.list().filter(t=>['PLANNING','ACTIVE'].includes(t.status)).length,sources:{calendar:this.calendar?.status()||{status:'DISCONNECTED'},gmail:this.gmail?.status()||{status:'DISCONNECTED'}}};
+    const selected=runningModel||this.selectedLocalModel()||'qwen3:30b';
+    if(payload.warm!==false&&!runningModel)this.runtime.prewarm?.(selected,{reason:`${source}:status`,priority:'background'});
+    let model={known:false,thinking:false};
+    if(isSupportedLocalModel(selected)){
+      try{model=await this.runtime.modelCapabilities(selected,AbortSignal.timeout(3000));}catch{}
+    }
+    return {deletionCleanup:s.pendingDeletions?.().map(({id,cleanup})=>({id,cleanup}))||[],agent:'Nethra',model:selected,modelState:this.modelState(selected),presence:this.presence?.()||null,capabilities:model,thinkingRequired:true,settings:{...s.settings(),thinking:true},host:'Windows',schedulerRunning:Boolean(this.scheduler?.timer),activeObjectives:s.list().filter(t=>['PLANNING','ACTIVE'].includes(t.status)).length,sources:{calendar:this.calendar?.status()||{status:'DISCONNECTED'},gmail:this.gmail?.status()||{status:'DISCONNECTED'}}};
   }
 }
 module.exports={NethraApi,NETHRA_TYPES:TYPES};

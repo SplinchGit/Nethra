@@ -26,6 +26,10 @@ function inputFingerprint(task,store){
   try{attention=store.attention(task.id).filter(item=>item.state==='CLAIMED').map(item=>item.id);}catch{}
   return createHash('sha256').update(JSON.stringify([task.model||'qwen3:30b',task.goal,task.successCriteria,task.plan||[],task.completedSteps||[],task.pendingSteps||[],task.contextCheckpoint?.activeHypothesis||null,(task.evidence||[]).map(item=>JSON.stringify(item)),(task.ownerInputs||[]).at(-1)?.requestId||null,approvals,attention])).digest('hex');
 }
+function unchangedContinuation(task, store, fingerprint) {
+  return !task.coordinateSelfImprovement && ['CONTINUE','BACKOFF'].includes(task.wakeReason?.kind)
+    && task.lastCycleProgressed === false && task.lastInferenceFingerprint === (fingerprint ?? inputFingerprint(task,store));
+}
 function safeFailure(error) {
   const message=String(error?.message||error||'Execution failed');
   if(/(?:token|secret|password|authorization|credential|api[_-]?key)\s*[:=]/i.test(message))return 'Execution failed; check the local model or source connection.';
@@ -76,7 +80,7 @@ class NethraScheduler {
     }
     const started=this.now(),settings=this.store.settings();
     const fingerprint=inputFingerprint(task,this.store);
-    if(!task.coordinateSelfImprovement&&['CONTINUE','BACKOFF'].includes(task.wakeReason?.kind)&&task.lastCycleProgressed===false&&task.lastInferenceFingerprint===fingerprint){
+    if(unchangedContinuation(task,this.store,fingerprint)){
       const unchanged=(task.unchangedWakes||0)+1;
       try{
         if(unchanged>=3)this.store.update(task.id,{status:'WAITING_FOR_USER',summary:'Nothing has changed since my last attempts and I have no useful next action. What should I try next?',nextWakeAt:null,unchangedWakes:unchanged,wakeReason:null},'NO_NEW_EVIDENCE_STOPPED',token);
@@ -205,7 +209,11 @@ class NethraScheduler {
       const now=this.now(),settings=this.store.settings();if(!settings.enabled)return;
       const usage=this.store.usage('__global__');if(usage.globalMs>=dailyLimits(settings).globalMs)return;
       const next=this.store.list().filter(task=>['SLEEPING','CREATED','ACTIVE','PLANNING'].includes(task.status)&&task.persistent!==false&&Number.isSafeInteger(task.nextWakeAt)&&task.nextWakeAt>now&&task.nextWakeAt-now<=PREWARM_LEAD_MS)
-        .filter(task=>!isRoutineMonitor(task,task.nextWakeAt,this.sourceStatus,this.store.pendingAttentionDue?.(task.id)!=null))
+        .filter(task=>{
+          const hasInput=this.store.pendingAttentionDue?.(task.id)!=null;
+          return !isRoutineMonitor(task,task.nextWakeAt,this.sourceStatus,hasInput)
+            && (hasInput || !unchangedContinuation(task,this.store));
+        })
         .sort((a,b)=>a.nextWakeAt-b.nextWakeAt)[0];
       if(!next)return;
       const key=`${next.id}:${next.nextWakeAt}`;if(this.warmedFor===key)return;this.warmedFor=key;

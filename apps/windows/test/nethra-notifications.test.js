@@ -88,6 +88,35 @@ test('real approval notifications target the exact pending request and never sub
  assert.equal(queueOutcomeNotification(store.get(task.id),store,queue).id,first.id);
  store.decideApproval(approval.id,true,'decision-before-delivery');
  assert.equal(notificationDeliveryPolicy(first,store),'cancel');
+ const replacement=store.requestApproval(task.id,{tool:'write_file',args:{path:'revised.txt'},category:'LOCAL_WRITE',key:'write-revised'},claim.token);
+ const stale=await api.dispatch('nethra.get',{id:task.id,approvalId:first.args.approvalId},'open-old','android');
+ assert.equal(stale.approvalUnavailable,true);
+ assert.deepEqual(stale.approvals,[]);
+ await assert.rejects(api.dispatch('nethra.approve',{id:approval.id,approved:true},'old-tap','android'),/already decided/);
+ const current=await api.dispatch('nethra.get',{id:task.id,approvalId:replacement.id},'open-new','android');
+ assert.deepEqual(current.approvals.map(a=>[a.id,a.status]),[[replacement.id,'PENDING']]);
+});
+
+test('an outstanding approval remains deliverable after restart and a long task journal',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nethra-restart-approval-'));
+ const signer={instanceId:'pc',spki:'fixture',sign:()=> 'fixture'};
+ let store=new NethraStore(dir),queue=new DeviceCommandStore(dir,{signer});
+ t.after(()=>{store.close();queue.close();fs.rmSync(dir,{recursive:true,force:true});});
+ store.setSettings({notificationDeviceId:'phone',quietHours:{enabled:false,start:'22:00',end:'07:00'}});
+ const {id}=store.create({goal:'Revise the owner draft'}),{token}=store.claim('scheduler');
+ const approval=store.requestApproval(id,{tool:'write_draft',category:'LOCAL_WRITE',key:'draft',args:{path:'notes.txt',content:'revision'}},token);
+ store.release(id,token);
+ for(let i=0;i<105;i++)store.chatTurn(id,'Keep the original draft.','note-'+i);
+ store.close();queue.close();store=new NethraStore(dir);queue=new DeviceCommandStore(dir,{signer});
+ const task=store.get(id),command=queueOutcomeNotification(task,store,queue);
+ assert.equal(command?.args.approvalId,approval.id);
+ assert.equal(queueOutcomeNotification(task,store,queue).id,command.id);
+ const api=new (require('../src/nethra-api').NethraApi)({store,deviceCommands:queue});
+ const {commands}=await api.dispatch('nethra.device.pull',{deviceId:'phone'});
+ assert.deepEqual(commands.map(c=>JSON.parse(c.body).args.approvalId),[approval.id]);
+ assert.equal(store.approval(approval.id).status,'PENDING');
+ store.decideApproval(approval.id,false,'owner-declines');
+ assert.equal(notificationDeliveryPolicy(command,store),'cancel');
 });
 
 test('maximum lifetime envelope uses one timestamp even when the clock ticks during enqueue',t=>{

@@ -296,7 +296,7 @@ test('continuous follow-up uses verified delivery across restart and filters a r
  const title='Recover interrupted verification.',sha='a'.repeat(40);
  const project={id:'first',sharedCheckout:true,sourceObjectiveId:task.id,conversationId:'chat',coordinationBrief:'Improve engineering continuity.',status:'COMPLETED',codeReviewVerdict:'READY',verifiedSha:sha,
   nextAction:'Review next steps',tasks:[{title,acceptance:'Resume at the last verified check.',status:'COMPLETED',attempts:[{status:'COMPLETED',headSha:sha,tests:[{command:['node','restart.js'],exitCode:0}]}]}]};
- const foreman={get:id=>id==='first'?project:{...project,id,status:'DRAFT'},continuityEvidence:()=>({lastPushedSha:'aaaaaaa'})};
+ const foreman={get:id=>id==='first'?project:{...project,id,status:'DRAFT'},continuityEvidence:()=>({lastPushedSha:'AAAAAAA'})};
  const workStatus=createWorkStatus(foreman),drafts=[],questions=[];
  const tools={workStatus,async execute(name,args){
   if(name==='propose_code_work'){drafts.push(args.task);return {workId:'second'};}
@@ -316,6 +316,7 @@ test('continuous follow-up uses verified delivery across restart and filters a r
  check.exitCode=1;
  assert.equal(workStatus('first').delivery,null,'a failed check cannot advance work');
  check.exitCode=0;
+ assert.equal(workStatus('first').delivery?.sha,sha,'an uppercase push receipt identifies the same verified commit');
  await wake();
  store.close();store=new NethraStore(dir,{now:()=>now});
  await wake();

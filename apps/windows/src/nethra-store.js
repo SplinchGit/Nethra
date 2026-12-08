@@ -50,6 +50,7 @@ class NethraStore {
       CREATE INDEX IF NOT EXISTS events_milestone_time ON events(taskId,at,seq) WHERE kind='MILESTONE_VERIFIED';
       CREATE INDEX IF NOT EXISTS events_owner_direction ON events(taskId,seq) WHERE kind IN ('REDIRECTED','EDITED');
       CREATE INDEX IF NOT EXISTS events_dependency_completion ON events(taskId,seq) WHERE json_extract(detail,'$.status')='COMPLETED';
+      CREATE INDEX IF NOT EXISTS events_task_status ON events(taskId,json_extract(detail,'$.status'),seq) WHERE json_extract(detail,'$.status') IS NOT NULL;
       CREATE INDEX IF NOT EXISTS events_claimed_seq ON events(taskId,seq) WHERE kind='CLAIMED';
       CREATE TABLE IF NOT EXISTS lease(singleton INTEGER PRIMARY KEY CHECK(singleton=1), taskId TEXT NOT NULL, token TEXT NOT NULL, owner TEXT NOT NULL, expiresAt INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, binding TEXT NOT NULL, body TEXT NOT NULL);
@@ -154,6 +155,9 @@ class NethraStore {
     });
   }
   events(id,after=0) {return this.db.prepare('SELECT * FROM events WHERE taskId=? AND seq>? ORDER BY seq LIMIT 500').all(id,after).map(r=>({...r,detail:JSON.parse(r.detail)}));}
+  latestStatusEvent(id,status) {
+    return this.db.prepare("SELECT seq,at FROM events WHERE taskId=? AND json_extract(detail,'$.status')=? ORDER BY seq DESC LIMIT 1").get(id,status);
+  }
   recentTaskEvents(id,limit=30) {this.get(id);if(!Number.isSafeInteger(limit)||limit<1||limit>100)throw new Error('Invalid task event limit');return this.db.prepare('SELECT * FROM events WHERE taskId=? ORDER BY seq DESC LIMIT ?').all(id,limit).map(r=>({...r,detail:JSON.parse(r.detail)}));}
   latestDependencyCompletion(id) {
     return this.db.prepare("SELECT taskId,seq,at FROM events WHERE taskId=? AND json_extract(detail,'$.status')='COMPLETED' ORDER BY seq DESC LIMIT 1").get(id)||null;

@@ -72,7 +72,7 @@ const {PairedConversationSync}=require('../src/paired-conversation-sync');
   const aliasPayload={model:'junction-qwen3-next-thinking:80b-q4km',conversationId:'phone-chat',forceSearch:true,messages:[{role:'user',content:'hello'}]};
   const aliasRequest=crypt(state.key,`JBP1|brain|${aliasId}|request`,Buffer.from(JSON.stringify(aliasPayload)),null,true);
   await relay.run(state,{document:{name:'fixture/commands/'+aliasId,updateTime:'v1'},data:{id:aliasId,...aliasRequest}});
-  assert.equal(selectedModel,'nethra-qwen3-next-thinking:80b-q4km');
+  assert.equal(selectedModel,aliasPayload.model);
   let releaseRun, heartbeats=0;
   const pendingRelay=new LocalBrainRelay({projectId:'fixture',getState:async()=>state});
   pendingRelay.heartbeat=async()=>{heartbeats++};

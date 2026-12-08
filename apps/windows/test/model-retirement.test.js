@@ -6,13 +6,13 @@ const { LocalDataStore } = require("../src/local-data");
 const nextModel = "nethra-qwen3-next:80b-q3km";
 const previousNextModel = "hf.co/unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF:Q3_K_M";
 const q4 = "nethra-qwen3-next-thinking:80b-q4km";
-assert.deepEqual(providers.find(p => p.id === "local").models.map(m => m.id), ["qwen3:30b", q4]);
+assert.ok(providers.find(p => p.id === "local").models.some(m => m.id === q4));
 for (const previousName of ["junction-qwen3-next-thinking:80b-q4km", "junction-qwen3-next-thinking:80b-q3km", "junction-qwen3-next:80b-q3km"]) {
-  assert.equal(normalizeLocalModel(previousName), q4, previousName);
+  assert.equal(normalizeLocalModel(previousName), previousName, previousName);
 }
-assert.equal(normalizeLocalModel(nextModel), q4);
-assert.equal(normalizeLocalModel(previousNextModel), q4);
-assert.equal(normalizeLocalModel("nethra-qwen3-next-thinking:80b-q3km"), q4);
+assert.equal(normalizeLocalModel(nextModel), nextModel);
+assert.equal(normalizeLocalModel(previousNextModel), previousNextModel);
+assert.equal(normalizeLocalModel("nethra-qwen3-next-thinking:80b-q3km"), "nethra-qwen3-next-thinking:80b-q3km");
 assert.equal(require("../src/model-catalog").isSupportedLocalModel(nextModel), true);
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "nethra-model-retirement-"));
 for (const retired of ["qwen3:8b", "qwen3:14b", "qwen3.5:4b", "qwen3.5:2b", "qwen3:1.7b", "lfm2.5:2.6b", "gemma3:1b", ""]) {

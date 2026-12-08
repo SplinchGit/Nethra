@@ -44,7 +44,7 @@ class ProviderRouter(
     }
 
     fun switchAnnouncement(providerId: String, modelId: String): String {
-        val provider = ModelCatalog.providerById(providerId)
+        val provider = ModelCatalog.providerById(providerId, modelId)
         val model = provider?.models?.find { it.id == modelId }
             ?: provider?.models?.find { it.id == provider.defaultModelId }
         val providerName = provider?.displayName ?: providerId

@@ -220,3 +220,46 @@ test('oversize Unicode approval requires complete review on Windows',async t=>{
   assert.equal(detail.approvals[0].args.content.length,1000);
   assert.match(detail.approvals[0].contentSha256,/^[0-9a-f]{64}$/);
 });
+
+const {OFFICIAL_THINKING_Q4_SOURCE, profileFor} = require('../src/nethra-models');
+for(const tag of ['junction-qwen3-next:80b-q3km','nethra-qwen3-next-thinking:80b-q4km',OFFICIAL_THINKING_Q4_SOURCE,'qwen3:30b']){
+  test(`saved ${tag} reaches Ollama for status, chat and a scheduled wake after restart`,async t=>{
+    const {LocalAgentRuntime}=require('../src/local-agent-runtime');
+    const {NethraRunner}=require('../src/nethra-runner');
+    const {NethraScheduler}=require('../src/nethra-scheduler');
+    const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nethra-selection-'));
+    let store=new NethraStore(dir);
+    t.after(()=>{store.close();fs.rmSync(dir,{recursive:true,force:true});});
+    new LocalDataStore(dir).setProvider({id:'local',model:tag});
+    const localData=new LocalDataStore(dir),requests=[];
+    let scheduled=false,installed=true;
+    const runtime=new LocalAgentRuntime({fetchImpl:async(url,options={})=>{
+      const endpoint=new URL(url).pathname;
+      if(endpoint==='/api/ps')return Response.json({models:installed?[{name:tag,context_length:profileFor(tag).contextTokens || 16384}]:[]});
+      const body=JSON.parse(options.body);
+      requests.push({endpoint,model:body.model});
+      if(body.model!==tag||!installed)return Response.json({error:'model not found'},{status:404});
+      if(endpoint==='/api/show')return Response.json({capabilities:['completion']});
+      if(endpoint==='/api/generate')return Response.json({done:true});
+      assert.equal(endpoint,'/api/chat');
+      const message=scheduled?{role:'assistant',tool_calls:[{function:{name:'schedule_wake',arguments:{at:Date.now()+600000,reason:'Continue counting'}}}]}:{role:'assistant',content:'Hello.'};
+      const reply={message,done:true,model:tag,eval_count:3,prompt_eval_count:8};
+      return body.stream?new Response(JSON.stringify(reply)+'\n'):Response.json(reply);
+    }});
+    const api=new NethraApi({store,localData,runtime});
+    assert.equal((await api.dispatch('nethra.status')).model,tag);
+    assert.equal((await api.dispatch('nethra.warm',{wait:true})).model.model,tag);
+    assert.equal((await runtime.run({goal:'Hello',model:localData.provider().model})).content,'Hello.');
+    const {task}=await api.dispatch('nethra.create',{goal:'Count the samples'});
+    store.close();store=new NethraStore(dir);
+    assert.equal(store.get(task.id).model,tag);
+    scheduled=true;
+    const runner=new NethraRunner({store,runtime}),before=requests.length;
+    await new NethraScheduler({store,execute:(...args)=>runner.execute(...args)}).tick();
+    assert.ok(requests.slice(before).some(r=>r.endpoint==='/api/chat'));
+    assert.equal(store.get(task.id).status,'SLEEPING');
+    installed=false;
+    await assert.rejects(runtime.run({goal:'Hello',model:tag}),err=>err.message.includes(tag));
+    assert.deepEqual([...new Set(requests.map(r=>r.model))],[tag]);
+  });
+}
